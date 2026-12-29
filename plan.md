@@ -1,10 +1,16 @@
 # Parallax — implementation plan
 
+## Current implementation
+
+The first milestone is implemented: a Go CLI, coordinator, worker, HTTP client SDK, wazero runtime, cooperative guest ABI, durable checkpoint and ownership records, manual safe-point migration, explicit recovery of an expired owner, and tests. The executable provides coordinator and worker subcommands rather than separate daemons. Code lives under `src/`.
+
+The current architecture uses atomic JSON replacement and a Linux directory lock rather than SQLite; checkpoints and module bytes live in authoritative coordinator state. Workers fetch assignments and restore a fresh instance on each bounded step. This deliberately small protocol transfers ownership atomically with the next completed checkpoint; it does not yet pre-stage a destination or have distinct migration records. No autonomous migration, mTLS, public tenant support, or replicated coordinator is implemented. Treat the remaining sections as a roadmap; interfaces may evolve to match the running implementation.
+
 ## 0. Project objective and constraints
 
 Build a real, self-hosted Go runtime that transfers a compatible running workload from one machine to another at a cooperative safe point. Start with a deterministic batch guest, two worker processes and one durable coordinator. Demonstrate a final result identical to uninterrupted execution, with no committed progress duplicated during ownership transfer.
 
-Do not begin by writing a Wasm interpreter, building a dashboard, cloning a serverless platform or implementing arbitrary instruction-level snapshots. Use wazero for execution. All interfaces and commands in this document are **proposals**, not implemented behavior.
+Do not begin by writing a Wasm interpreter, building a dashboard, cloning a serverless platform or implementing arbitrary instruction-level snapshots. Use wazero for execution. The detailed interfaces below are design targets unless explicitly marked implemented above.
 
 ## 1. Bootstrap the repository
 
