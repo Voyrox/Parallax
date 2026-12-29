@@ -11,20 +11,18 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"path/filepath"
-	"strings"
 	"time"
 
 	parallax "github.com/Voyrox/Parallax/sdk/go"
 	"github.com/Voyrox/Parallax/src/api"
-	"github.com/Voyrox/Parallax/src/core"
+	"github.com/Voyrox/Parallax/src/auth"
 	"github.com/Voyrox/Parallax/src/store"
 	"github.com/Voyrox/Parallax/src/worker"
 )
 
 func Execute(ctx context.Context, args []string) error {
 	if len(args) == 0 {
-		return errors.New("usage: parallax coordinator|worker|deploy|run|inspect|migrate|recover|nodes")
+		return errors.New("usage: parallax coordinator|worker|token|whoami|deploy|run|inspect|migrate|recover|nodes")
 	}
 	if args[0] == "coordinator" {
 		return coordinator(ctx, args[1:])
@@ -32,32 +30,22 @@ func Execute(ctx context.Context, args []string) error {
 	if args[0] == "worker" {
 		return runWorker(ctx, args[1:])
 	}
-	client := parallax.NewClient(env("PARALLAX_URL", "http://127.0.0.1:8080"))
+	if args[0] == "token" {
+		return token(args[1:])
+	}
+	client, err := parallax.Connect(env("PARALLAX_URL", "http://127.0.0.1:8080"), os.Getenv("PARALLAX_TOKEN"))
+	if err != nil {
+		return err
+	}
 	var result any
-	var err error
 	switch args[0] {
+	case "whoami":
+		result, err = client.Whoami(ctx)
 	case "deploy":
 		if len(args) != 3 {
 			return errors.New("usage: parallax deploy NAME FILE.wasm|FILE.js|FILE.ts|FILE.py")
 		}
-		var code []byte
-		code, err = os.ReadFile(args[2])
-		if err == nil {
-			var language string
-			switch strings.ToLower(filepath.Ext(args[2])) {
-			case ".wasm":
-				language = core.LanguageWasm
-			case ".js", ".mjs":
-				language = core.LanguageJavaScript
-			case ".ts", ".mts":
-				language = core.LanguageTypeScript
-			case ".py":
-				language = core.LanguagePython
-			default:
-				return errors.New("unsupported module file extension")
-			}
-			result, err = client.DeployLanguage(ctx, args[1], language, code)
-		}
+		result, err = client.DeployFile(ctx, args[1], args[2])
 	case "run":
 		if len(args) < 3 || len(args) > 4 {
 			return errors.New("usage: parallax run MODULE INPUT_FILE [NODE]")
@@ -112,7 +100,9 @@ func coordinator(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("coordinator", flag.ContinueOnError)
 	listen := fs.String("listen", "127.0.0.1:8080", "coordinator listen address")
 	dir := fs.String("data", "data", "persistent data directory")
-	insecure := fs.Bool("allow-insecure-remote", false, "allow unauthenticated non-loopback connections")
+	insecure := fs.Bool("insecure-local", false, "disable auth on loopback only")
+	cert := fs.String("tls-cert", "", "TLS certificate file")
+	key := fs.String("tls-key", "", "TLS private key file")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -121,22 +111,43 @@ func coordinator(ctx context.Context, args []string) error {
 		return err
 	}
 	ip := net.ParseIP(host)
-	if !*insecure && (ip == nil || !ip.IsLoopback()) && host != "localhost" {
-		return errors.New("non-loopback bind requires --allow-insecure-remote; use only on trusted isolated networks")
+	local := (ip != nil && ip.IsLoopback()) || host == "localhost"
+	if (*cert == "") != (*key == "") {
+		return errors.New("provide both TLS certificate and key")
+	}
+	if !local && (*insecure || *cert == "") {
+		return errors.New("non-loopback coordinator requires authentication and TLS")
 	}
 	s, err := store.Open(*dir)
 	if err != nil {
 		return err
 	}
 	defer s.Close()
-	server := &http.Server{Addr: *listen, Handler: api.New(s), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 15 * time.Second, IdleTimeout: 30 * time.Second}
+	var handler http.Handler
+	if *insecure {
+		handler = api.New(s)
+		slog.Warn("local authentication disabled")
+	} else {
+		signer, err := auth.Open(*dir)
+		if err != nil {
+			return err
+		}
+		handler = api.New(s, signer)
+	}
+	server := &http.Server{Addr: *listen, Handler: handler, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 15 * time.Second, IdleTimeout: 30 * time.Second}
 	ln, err := net.Listen("tcp", *listen)
 	if err != nil {
 		return err
 	}
 	slog.Info("coordinator started", "listen", ln.Addr())
 	done := make(chan error, 1)
-	go func() { done <- server.Serve(ln) }()
+	go func() {
+		if *cert != "" {
+			done <- server.ServeTLS(ln, *cert, *key)
+		} else {
+			done <- server.Serve(ln)
+		}
+	}()
 	select {
 	case err := <-done:
 		if errors.Is(err, http.ErrServerClosed) {
@@ -169,7 +180,39 @@ func runWorker(ctx context.Context, args []string) error {
 	if *id == "" || *interval <= 0 || *timeout <= 0 || *interval+*timeout >= 15*time.Second {
 		return errors.New("worker requires --id and positive interval + timeout below 15s")
 	}
-	w := worker.Worker{ID: *id, Client: parallax.NewClient(*url), Interval: *interval, StepTimeout: *timeout, AllowNativeGuest: *native}
+	client, err := parallax.Connect(*url, os.Getenv("PARALLAX_TOKEN"))
+	if err != nil {
+		return err
+	}
+	identity, err := client.Whoami(ctx)
+	if err != nil {
+		return err
+	}
+	if identity.Role != "local" && (identity.Role != auth.Worker || identity.Subject != *id) {
+		return errors.New("worker token must match worker ID")
+	}
+	w := worker.Worker{ID: *id, Client: client, Interval: *interval, StepTimeout: *timeout, AllowNativeGuest: *native}
 	slog.Info("worker started", "id", *id)
 	return w.Run(ctx)
+}
+
+func token(args []string) error {
+	fs := flag.NewFlagSet("token", flag.ContinueOnError)
+	dir := fs.String("data", "data", "coordinator data directory")
+	role := fs.String("role", "operator", "operator or worker")
+	subject := fs.String("subject", "", "operator name or exact worker ID")
+	ttl := fs.Duration("ttl", 24*time.Hour, "token lifetime")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	signer, err := auth.Open(*dir)
+	if err != nil {
+		return err
+	}
+	raw, err := signer.Issue(*role, *subject, *ttl)
+	if err != nil {
+		return err
+	}
+	fmt.Println(raw)
+	return nil
 }

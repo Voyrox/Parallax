@@ -6,8 +6,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -19,8 +22,9 @@ type Job = core.Job
 type Module = core.Module
 
 type Client struct {
-	base string
-	http *http.Client
+	base  string
+	token string
+	http  *http.Client
 }
 
 type APIError struct {
@@ -30,8 +34,46 @@ type APIError struct {
 
 func (e *APIError) Error() string { return fmt.Sprintf("parallax: %d: %s", e.Status, e.Message) }
 
-func NewClient(base string) *Client {
-	return &Client{base: strings.TrimRight(base, "/"), http: &http.Client{Timeout: 15 * time.Second}}
+type Option func(*Client)
+
+func WithToken(token string) Option { return func(c *Client) { c.token = token } }
+func NewClient(base string, opts ...Option) *Client {
+	c := &Client{base: strings.TrimRight(base, "/"), http: &http.Client{Timeout: 15 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
+	for _, opt := range opts {
+		opt(c)
+	}
+	return c
+}
+
+func Connect(base, token string) (*Client, error) {
+	u, err := url.Parse(base)
+	if err != nil || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Path != "" && u.Path != "/") {
+		return nil, fmt.Errorf("invalid coordinator URL")
+	}
+	ip := net.ParseIP(u.Hostname())
+	if u.Scheme != "https" && !(u.Scheme == "http" && (u.Hostname() == "localhost" || (ip != nil && ip.IsLoopback()))) {
+		return nil, fmt.Errorf("remote coordinator requires HTTPS")
+	}
+	return NewClient(base, WithToken(token)), nil
+}
+
+type Identity struct {
+	Role    string `json:"role"`
+	Subject string `json:"sub"`
+}
+
+func (c *Client) Whoami(ctx context.Context) (Identity, error) {
+	var out Identity
+	_, err := c.request(ctx, "GET", "/v1/auth/me", nil, &out)
+	return out, err
+}
+
+func (c *Client) SubmitJSON(ctx context.Context, module string, input any, node string) (Job, error) {
+	data, err := json.Marshal(input)
+	if err != nil {
+		return Job{}, err
+	}
+	return c.Submit(ctx, SubmitRequest{Module: module, Input: data, Node: node})
 }
 
 func (c *Client) request(ctx context.Context, method, path string, input, output any) (int, error) {
@@ -46,6 +88,12 @@ func (c *Client) request(ctx context.Context, method, path string, input, output
 	req, err := http.NewRequestWithContext(ctx, method, c.base+path, body)
 	if err != nil {
 		return 0, err
+	}
+	if c.token != "" {
+		if _, err := Connect(c.base, ""); err != nil {
+			return 0, err
+		}
+		req.Header.Set("Authorization", "Bearer "+c.token)
 	}
 	if input != nil {
 		req.Header.Set("Content-Type", "application/json")
@@ -79,6 +127,58 @@ func (c *Client) DeployLanguage(ctx context.Context, name, language string, code
 	var out core.Module
 	_, err := c.request(ctx, "POST", "/v1/modules", core.Module{Name: name, Language: language, Code: code}, &out)
 	return out, err
+}
+
+func (c *Client) DeployFile(ctx context.Context, name, path string) (Module, error) {
+	language, err := LanguageForFile(path)
+	if err != nil {
+		return Module{}, err
+	}
+	code, err := os.ReadFile(path)
+	if err != nil {
+		return Module{}, err
+	}
+	return c.DeployLanguage(ctx, name, language, code)
+}
+
+func LanguageForFile(path string) (string, error) {
+	switch strings.ToLower(filepath.Ext(path)) {
+	case ".wasm":
+		return core.LanguageWasm, nil
+	case ".js", ".mjs":
+		return core.LanguageJavaScript, nil
+	case ".ts", ".mts":
+		return core.LanguageTypeScript, nil
+	case ".py":
+		return core.LanguagePython, nil
+	default:
+		return "", fmt.Errorf("unsupported module extension")
+	}
+}
+
+func (c *Client) Wait(ctx context.Context, id string, interval time.Duration) (Job, error) {
+	if interval <= 0 {
+		return Job{}, fmt.Errorf("poll interval must be positive")
+	}
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		job, err := c.Job(ctx, id)
+		if err != nil {
+			return job, err
+		}
+		switch job.Status {
+		case core.Completed:
+			return job, nil
+		case core.Failed:
+			return job, fmt.Errorf("job failed: %s", job.Error)
+		}
+		select {
+		case <-ctx.Done():
+			return job, ctx.Err()
+		case <-ticker.C:
+		}
+	}
 }
 
 func (c *Client) Submit(ctx context.Context, input SubmitRequest) (Job, error) {

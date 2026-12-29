@@ -1,10 +1,13 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
+	"github.com/Voyrox/Parallax/src/auth"
 	"io"
 	"net/http"
+	"strings"
 
 	"github.com/Voyrox/Parallax/src/core"
 	"github.com/Voyrox/Parallax/src/store"
@@ -14,11 +17,25 @@ type Server struct {
 	store *store.Store
 }
 
-func New(s *store.Store) http.Handler {
+type identityKey struct{}
+
+func New(s *store.Store, signers ...*auth.Signer) http.Handler {
+	var signer *auth.Signer
+	if len(signers) > 0 {
+		signer = signers[0]
+	}
 	a := &Server{store: s}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		write(w, http.StatusOK, map[string]string{"status": "ok"})
+	})
+	mux.HandleFunc("GET /v1/auth/me", func(w http.ResponseWriter, r *http.Request) {
+		claims, ok := r.Context().Value(identityKey{}).(*auth.Claims)
+		if !ok {
+			write(w, http.StatusOK, map[string]string{"role": "local", "sub": "local"})
+			return
+		}
+		write(w, http.StatusOK, claims)
 	})
 	mux.HandleFunc("POST /v1/modules", a.deploy)
 	mux.HandleFunc("POST /v1/jobs", a.submit)
@@ -29,7 +46,40 @@ func New(s *store.Store) http.Handler {
 	mux.HandleFunc("PUT /v1/nodes/{node}", a.register)
 	mux.HandleFunc("GET /v1/nodes/{node}/assignment", a.assignment)
 	mux.HandleFunc("POST /v1/jobs/{id}/commit", a.commit)
-	return mux
+	if signer == nil {
+		return mux
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/healthz" {
+			mux.ServeHTTP(w, r)
+			return
+		}
+		raw, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+		if !ok {
+			w.Header().Set("WWW-Authenticate", "Bearer")
+			write(w, http.StatusUnauthorized, map[string]string{"error": "token required"})
+			return
+		}
+		claims, err := signer.Verify(raw)
+		if err != nil {
+			w.Header().Set("WWW-Authenticate", "Bearer")
+			write(w, http.StatusUnauthorized, map[string]string{"error": "invalid or expired token"})
+			return
+		}
+		mux.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), identityKey{}, claims)))
+	})
+}
+
+func permitted(w http.ResponseWriter, r *http.Request, role, subject string) bool {
+	claims, ok := r.Context().Value(identityKey{}).(*auth.Claims)
+	if !ok {
+		return true
+	}
+	if claims.Role == role && (subject == "" || subject == claims.Subject) {
+		return true
+	}
+	write(w, http.StatusForbidden, map[string]string{"error": "insufficient token permissions"})
+	return false
 }
 
 func write(w http.ResponseWriter, code int, value any) {
@@ -66,6 +116,9 @@ func decode(w http.ResponseWriter, r *http.Request, v any) bool {
 }
 
 func (s *Server) deploy(w http.ResponseWriter, r *http.Request) {
+	if !permitted(w, r, auth.Operator, "") {
+		return
+	}
 	var req core.Module
 	if !decode(w, r, &req) {
 		return
@@ -79,6 +132,9 @@ func (s *Server) deploy(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) submit(w http.ResponseWriter, r *http.Request) {
+	if !permitted(w, r, auth.Operator, "") {
+		return
+	}
 	var req core.SubmitRequest
 	if !decode(w, r, &req) {
 		return
@@ -92,6 +148,9 @@ func (s *Server) submit(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) job(w http.ResponseWriter, r *http.Request) {
+	if !permitted(w, r, auth.Operator, "") {
+		return
+	}
 	j, err := s.store.Job(r.PathValue("id"))
 	if err != nil {
 		failure(w, err)
@@ -101,6 +160,9 @@ func (s *Server) job(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) migrate(w http.ResponseWriter, r *http.Request) {
+	if !permitted(w, r, auth.Operator, "") {
+		return
+	}
 	var req core.MigrationRequest
 	if !decode(w, r, &req) {
 		return
@@ -114,6 +176,9 @@ func (s *Server) migrate(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) recover(w http.ResponseWriter, r *http.Request) {
+	if !permitted(w, r, auth.Operator, "") {
+		return
+	}
 	var req core.MigrationRequest
 	if !decode(w, r, &req) {
 		return
@@ -127,10 +192,16 @@ func (s *Server) recover(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) nodes(w http.ResponseWriter, r *http.Request) {
+	if !permitted(w, r, auth.Operator, "") {
+		return
+	}
 	write(w, http.StatusOK, s.store.Nodes())
 }
 
 func (s *Server) register(w http.ResponseWriter, r *http.Request) {
+	if !permitted(w, r, auth.Worker, r.PathValue("node")) {
+		return
+	}
 	var node core.Node
 	if r.ContentLength != 0 && !decode(w, r, &node) {
 		return
@@ -143,6 +214,9 @@ func (s *Server) register(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) assignment(w http.ResponseWriter, r *http.Request) {
+	if !permitted(w, r, auth.Worker, r.PathValue("node")) {
+		return
+	}
 	a, err := s.store.Assignment(r.PathValue("node"))
 	if errors.Is(err, store.ErrNotFound) {
 		w.WriteHeader(http.StatusNoContent)
@@ -158,6 +232,9 @@ func (s *Server) assignment(w http.ResponseWriter, r *http.Request) {
 func (s *Server) commit(w http.ResponseWriter, r *http.Request) {
 	var req core.CommitRequest
 	if !decode(w, r, &req) {
+		return
+	}
+	if !permitted(w, r, auth.Worker, req.Node) {
 		return
 	}
 	j, err := s.store.Commit(r.PathValue("id"), req)

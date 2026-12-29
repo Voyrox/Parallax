@@ -35,6 +35,9 @@ func (w *Worker) Run(ctx context.Context) error {
 		err := w.runStep(ctx, r, scripts, languages)
 		if err != nil && ctx.Err() == nil {
 			var apiErr *parallax.APIError
+			if errors.As(err, &apiErr) && (apiErr.Status == http.StatusUnauthorized || apiErr.Status == http.StatusForbidden) {
+				return err
+			}
 			if !errors.As(err, &apiErr) || apiErr.Status != http.StatusConflict {
 				slog.Warn("worker", "node", w.ID, "error", err)
 			}

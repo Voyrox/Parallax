@@ -1,0 +1,28 @@
+{
+  "name": "@voyrox/parallax",
+  "version": "0.1.0",
+  "description": "Parallax runtime command line",
+  "scripts": {
+    "build": "tsc",
+    "start": "node dist/main.js",
+    "test": "npm run build && node --test test/*.test.mjs"
+  },
+  "type": "module",
+  "dependencies": {
+    "@inkjs/ui": "^2.0.0",
+    "ink": "^6.8.0",
+    "react": "^19.3.1"
+  },
+  "devDependencies": {
+    "@types/node": "^24.19.5",
+    "@types/react": "^19.3.4",
+    "typescript": "^5.9.3"
+  },
+  "private": true,
+  "bin": {
+    "parallax": "dist/main.js"
+  },
+  "engines": {
+    "node": ">=24"
+  }
+}

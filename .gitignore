@@ -36,3 +36,8 @@ go.work.sum
 /parallax
 /data/
 /input.bin
+
+/parallax-runtime
+/cli/node_modules/
+/cli/dist/
+/input.json

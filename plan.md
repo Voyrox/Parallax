@@ -94,15 +94,15 @@ Create `src/scheduler/` and use the hardened migration protocol rather than bypa
 
 ## 6. Authentication and operational security
 
-- [ ] Add TLS and authenticated worker identities (mTLS or scoped credentials), and enforce authorization for module upload, job submission, inspection, migration and recovery.
-- [ ] Prevent arbitrary workers from registering as another node or accessing another worker's assignment and commit routes; bind identity to requests rather than trusting body fields.
+- [ ] Add individual JWT revocation, automatic credential renewal, signing key rotation, stronger operator scopes and audit records.
+- [ ] Support optional mTLS and automated certificate lifecycle management.
 - [ ] Implement per-client resource and submission quotas, rate limits, and total module/input/checkpoint storage limits.
 - [ ] Define trusted publisher/signature policies for modules if needed. A content checksum detects corruption but is not proof of publisher identity.
 - [ ] Validate replay handling and audit ownership changes; avoid leaking job input or checkpoint payloads through logs and public-facing status endpoints.
 - [ ] Harden guest process isolation and document the threat model, especially the trust assumptions about coordinator and workers. Isolate native JS/TS/Python with per-guest filesystem, network, CPU and memory restrictions before allowing untrusted scripts.
 - [ ] Handle disk-full conditions, cancellation, heartbeat expiration, worker restart, coordinator shutdown and exhausted capacity safely.
 
-**Acceptance:** unauthenticated or unauthorized clients cannot submit work, impersonate workers or alter ownership; defaults remain safe for local development.
+**Acceptance:** credentials can be revoked and rotated without disrupting unrelated nodes, certificate lifecycle is manageable, and quotas and audit logs are enforced.
 
 ## 7. Reliability testing across hosts
 
@@ -140,7 +140,7 @@ The existing integration benchmark measures a Wasm step. Measure interpreter sta
 ## 9. Deployment and release
 
 - [ ] Package coordinator/worker binaries with documented systemd and container deployment examples.
-- [ ] Provide sample configuration for two independently hosted nodes, authenticated communication and durable storage.
+- [ ] Provide sample configuration for two independently hosted nodes, certificate provisioning, credential rotation and durable storage.
 - [ ] Add an upgrade/backup/restore procedure and release workflow with reproducible build artifacts.
 - [ ] Publish a release-gate checklist covering guest compatibility, fault recovery, security limitations, migration correctness and benchmark reproducibility.
 
@@ -155,7 +155,7 @@ Preserve cooperative safe-point semantics and fenced commits until the broader c
 1. Versioned checkpoint storage and durable migration protocol.
 2. ABI resilience and fault injection.
 3. Telemetry and resource-aware automatic scheduling.
-4. Authentication and operational hardening before remotely exposed deployment.
+4. Token lifecycle, guest isolation and operational hardening before publicly exposed deployment.
 5. Cross-host validation, benchmark evaluation and release packaging.
 
 References: [wazero documentation](https://wazero.io/docs/), [WebAssembly specification](https://webassembly.github.io/spec/core/), [Wasm live migration research](https://doi.org/10.1016/j.sysarc.2025.103532).
