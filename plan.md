@@ -16,7 +16,7 @@ parallax/
     parallax/                 # CLI
     parallaxd/            # worker daemon
     parallax-coordinator/      # scheduling, job ownership
-  internal/
+  src/
     wasm/                # wazero host and ABI
     job/                 # state machine and records
     checkpoint/          # envelope, verification, storage
@@ -41,7 +41,7 @@ parallax/
 - [ ] Initialise with `go mod init github.com/Voyrox/Parallax`; pin a supported Go version and module dependencies.
 - [ ] Use standard library net/http, context, log/slog, crypto/sha256 and testing initially. Add wazero, and choose a maintained SQLite driver.
 - [ ] Set up CI: gofmt check, go vet ./..., go test ./..., go test -race ./... on Linux.
-- [ ] Separate daemon commands from core packages; keep Go client public and internal implementation private.
+- [ ] Separate daemon commands from core packages; keep the Go client as the supported public API and treat packages under src/ as implementation details (Go does not enforce package privacy for src/).
 - [ ] Document config, data directories, bind addresses and timeouts. Default to loopback until authentication is implemented.
 
 Acceptance: three commands build, tests run in CI, no service needs cloud infrastructure.
