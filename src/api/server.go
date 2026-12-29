@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"net/http"
 	"strings"
@@ -47,7 +46,7 @@ func New(s *store.Store, signers ...*auth.Signer) http.Handler {
 			return
 		}
 		w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
-		fmt.Fprintf(w, "# TYPE parallax_jobs gauge\nparallax_jobs{status=\"running\"} %d\nparallax_jobs{status=\"completed\"} %d\nparallax_jobs{status=\"failed\"} %d\n# TYPE parallax_checkpoints gauge\nparallax_checkpoints %d\n# TYPE parallax_active_workers gauge\nparallax_active_workers %d\n", metrics.Running, metrics.Completed, metrics.Failed, metrics.Checkpoints, metrics.ActiveNodes)
+		writeMetrics(w, metrics)
 	})
 	mux.HandleFunc("GET /v1/auth/me", func(w http.ResponseWriter, r *http.Request) {
 		claims, ok := r.Context().Value(identityKey{}).(*auth.Claims)

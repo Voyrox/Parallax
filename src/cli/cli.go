@@ -142,6 +142,8 @@ func coordinator(ctx context.Context, args []string) error {
 	fs.StringVar(&config.Placement, "placement", config.Placement, "least-jobs, round-robin or capacity")
 	fs.BoolVar(&config.Auto, "auto-migrate", false, "automatically relocate overloaded workers")
 	fs.BoolVar(&config.AutoRecover, "auto-recover", false, "automatically recover jobs from expired workers")
+	fs.DurationVar(&config.RequestTimeout, "migration-request-timeout", config.RequestTimeout, "maximum wait for source checkpoint")
+	fs.DurationVar(&config.PrepareTimeout, "migration-prepare-timeout", config.PrepareTimeout, "maximum wait for destination preparation")
 	fs.DurationVar(&config.RecoveryBackoff, "recovery-backoff", config.RecoveryBackoff, "minimum retry delay for failed drain or recovery")
 	fs.DurationVar(&config.Cooldown, "migration-cooldown", config.Cooldown, "minimum time between migrations of a job")
 	fs.DurationVar(&config.Dwell, "migration-dwell", config.Dwell, "minimum age of a checkpointed job")

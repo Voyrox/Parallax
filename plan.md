@@ -15,8 +15,8 @@ This roadmap starts from the current cooperative-migration runtime. It contains 
 
 Durable prepare/commit/activate, persistent maintenance drains, bounded graceful worker shutdown, opt-in automatic recovery and retry backoff are implemented. Remaining work focuses on network and process failure coverage.
 
-- [ ] Add configurable preparation deadlines, runtime compatibility fingerprints.
-- [ ] Expand migration fault injection to transport partitions and abrupt process termination.
+- [ ] Add runtime compatibility fingerprints.
+- [ ] Extend local HTTP disconnect and lost-message tests to sustained independent-host transport partitions and destination process termination at each handoff phase.
 
 **Acceptance:** maintenance can drain a worker safely, and failures recover with fenced ownership.
 
@@ -43,8 +43,7 @@ The coordinator supports least-jobs, round-robin and resource-aware placement, o
 
 ## 5. Observability and developer experience
 
-- [ ] Extend coordinator readiness diagnostics and add detailed worker metrics.
-- [ ] Extend existing job/checkpoint/active-worker gauges with checkpoint bytes/latency, migration duration/outcomes, fenced commit errors, and scheduler decisions.
+- [ ] Extend coordinator readiness diagnostics, add alerting and measure actual transfer bandwidth. Detailed worker metrics, checkpoint bytes/latency, migration phase duration/outcomes, commit conflicts and scheduler decisions are implemented.
 - [ ] Record structured migration events with request IDs, job IDs and ownership generations.
 - [ ] Document all API requests, response codes, body limits, retries and failure behavior in `docs/API.md`.
 - [ ] Add a standalone Go backend example that submits work, polls results, decodes the binary result and handles migration status.
@@ -66,12 +65,12 @@ The coordinator supports least-jobs, round-robin and resource-aware placement, o
 
 ## 7. Reliability testing across hosts
 
-- [ ] Expand fault injection beyond the existing duplicate-request, expired-heartbeat, corrupt-checkpoint, restart and local source-process termination tests: dropped acknowledgements, destination crashes at each transition and real network partitions.
+- [ ] Extend local duplicate-request, expired-heartbeat, corrupt-checkpoint, restart, source-process termination and HTTP dropped-message tests to destination process crashes at each transition and independent-host network partitions.
 - [ ] Extend existing injected write failures and orphan cleanup tests to interrupted physical writes and abrupt power-loss boundaries.
 - [ ] Exercise stale ownership fencing under real network partitions, delayed and replayed requests.
 - [ ] Execute the SSH cross-host validation harness on two independent authorized Linux hosts and different architectures where available; publish the generated report.
 - [ ] Test network degradation using controlled latency/loss; record how long recovery takes under intermittent communication.
-- [ ] Document the failure matrix and known limits; distinguish at-least-once computation from fenced committed progress.
+- [ ] Expand the [documented failure matrix](docs/OPERATIONS.md) as independent-host tests are performed.
 
 **Acceptance:** each tested failure either recovers to the correct final result or terminates explicitly without duplicate authorised completion.
 

@@ -10,7 +10,6 @@ import (
 	"github.com/Voyrox/Parallax/src/core"
 )
 
-const migrationTimeout = 30 * time.Second
 const migrationSchema = `
 CREATE TABLE migrations (
     id TEXT PRIMARY KEY,
@@ -187,11 +186,13 @@ func (s *Store) requestMigration(tx *sql.Tx, id, target, requestID string, recov
 	if recovery {
 		status = core.MigrationPreparing
 	}
+	timeout := s.policy.Config.RequestTimeout
 	var preparing any
 	if recovery {
 		preparing = now.UnixNano()
+		timeout = s.policy.Config.PrepareTimeout
 	}
-	_, err = tx.Exec("INSERT INTO migrations("+migrationColumns+",preparing_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", hex.EncodeToString(random), j.ID, requestID, j.Owner, target, j.Generation, j.Sequence, j.StateDigest, status, recovery, now.UnixNano(), now.UnixNano(), now.Add(migrationTimeout).UnixNano(), "", preparing)
+	_, err = tx.Exec("INSERT INTO migrations("+migrationColumns+",preparing_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", hex.EncodeToString(random), j.ID, requestID, j.Owner, target, j.Generation, j.Sequence, j.StateDigest, status, recovery, now.UnixNano(), now.UnixNano(), now.Add(timeout).UnixNano(), "", preparing)
 	if err != nil {
 		return err
 	}

@@ -400,7 +400,7 @@ parallax migration JOB_ID
 parallax cancel-migration JOB_ID
 ```
 
-Migration records survive coordinator restart. The optional request ID makes retries idempotent per job; the request endpoint returns the current job, and the status endpoint returns the latest migration record. Statuses are `requested`, `preparing`, `committed`, `activated`, `completed`, `aborted` and `recovery_required`. The source has up to 30 seconds to checkpoint and the destination a further 30 seconds to prepare. Expiry is processed as requests arrive. Cancellation is allowed only before commit. External effects are not guaranteed exactly once.
+Migration records survive coordinator restart. The optional request ID makes retries idempotent per job; the request endpoint returns the current job, and the status endpoint returns the latest migration record. Statuses are `requested`, `preparing`, `committed`, `activated`, `completed`, `aborted` and `recovery_required`. The source has up to 30 seconds to checkpoint and the destination a further 30 seconds to prepare by default. Configure these independently with `--migration-request-timeout` and `--migration-prepare-timeout`. Deadlines survive coordinator restart; expiry is processed by requests and the scheduler. Cancellation is allowed only before commit. External effects are not guaranteed exactly once.
 
 ## Automatic scheduling
 
@@ -440,6 +440,8 @@ It requires three distinct overload observations (CPU ≥ 80%, available RAM ≤
 | `--migration-cooldown` | 60s since latest migration update |
 | `--migration-samples` | 3 |
 | `--migration-budget` | 1 total active migration |
+| `--migration-request-timeout` | 30s |
+| `--migration-prepare-timeout` | 30s |
 | `--migration-margin` | 0.75 |
 
 Telemetry older than eight seconds is ignored for autonomous decisions. Successful scheduling resets the source's overload observation counter. Automatic requests have an auto-prefixed durable request ID and a structured scheduler log with the estimated score improvement. The per-job cooldown survives coordinator restart; observations and round-robin position do not. A committed handoff waiting for recovery consumes the migration budget until resolved. The current policy is a conservative heuristic, not a validated execution-time prediction; it does not yet model transfer bandwidth, per-guest memory demand, CPU affinity or dependency compatibility.
@@ -628,7 +630,7 @@ Restore refuses existing destination directories and verifies checksums and refe
 
 For upgrades from metadata schema v1, unfinished legacy migration targets are cleared so they can be requested again under the new protocol. Schema v3 adds durable draining metadata and migration phase timestamps. Historical migrations from older schemas have unavailable phase timestamps.
 
-Readiness checks verify metadata access and blob-directory presence. Operator-authenticated Prometheus metrics expose job counts by status, retained checkpoint count, and active worker count.
+Readiness checks verify metadata access and blob-directory presence. Operator-authenticated Prometheus metrics expose job and migration states, retained checkpoint sizes, checkpoint commit latency and outcomes, scheduler decisions, phase durations, and worker heartbeats, resource utilization and reservations. See the [operations guide](docs/OPERATIONS.md) for metric semantics, diagnostic queries and the verified failure matrix.
 
 ## Credential management
 
@@ -685,7 +687,7 @@ python3 deploy/cross_host.py \
 
 For private TLS add --ca PATH on the validation machine and --remote-ca PATH pointing to an installed CA file on both SSH hosts. The harness uses noninteractive key-based SSH, requires GNU timeout and /etc/machine-id, and terminates workers it launched. Use disposable worker IDs and revoke the three credentials after the test.
 
-Local end-to-end tests have verified the migration protocol, TLS renewal, durable token revocation, restart, graceful shutdown evacuation and forced-process termination recovery. An independent-host report has not yet been produced. Machine identity fingerprints are environment evidence, not cryptographic proof of distinct physical hardware.
+Local end-to-end tests have verified the migration protocol, TLS renewal, durable token revocation, restart, graceful shutdown evacuation and forced-process termination recovery. HTTP fault tests additionally verify lost preparation, activation and checkpoint responses, destination acknowledgement interruption and late-message fencing. An independent-host report has not yet been produced. Machine identity fingerprints are environment evidence, not cryptographic proof of distinct physical hardware.
 
 ## Project status
 

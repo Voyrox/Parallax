@@ -81,6 +81,8 @@ type Store struct {
 	nodes   map[string]core.Node
 	policy  *scheduler.Policy
 	started time.Time
+	obsMu   sync.Mutex
+	obs     observations
 }
 
 type rowScanner interface{ Scan(...any) error }
@@ -483,7 +485,9 @@ func (s *Store) Assignment(node string) (core.Assignment, error) {
 	return out, err
 }
 
-func (s *Store) Commit(id string, req core.CommitRequest) (core.Job, error) {
+func (s *Store) Commit(id string, req core.CommitRequest) (result core.Job, err error) {
+	start := time.Now()
+	defer func() { s.observeCommit(req, err, time.Since(start)) }()
 	if err := s.expire(); err != nil {
 		return core.Job{}, err
 	}
@@ -491,7 +495,7 @@ func (s *Store) Commit(id string, req core.CommitRequest) (core.Job, error) {
 		return core.Job{}, ErrInvalid
 	}
 	var out core.Job
-	err := s.transaction(func(tx *sql.Tx) error {
+	err = s.transaction(func(tx *sql.Tx) error {
 		j, err := scanJob(tx.QueryRow("SELECT "+jobColumns+" FROM jobs WHERE id=?", id))
 		if err != nil {
 			return err
@@ -553,7 +557,7 @@ func (s *Store) Commit(id string, req core.CommitRequest) (core.Job, error) {
 				active.Status = core.MigrationPreparing
 				active.Sequence = j.Sequence
 				active.StateDigest = j.StateDigest
-				active.Deadline = now.Add(migrationTimeout)
+				active.Deadline = now.Add(s.policy.Config.PrepareTimeout)
 			} else {
 				active.Status = core.MigrationAborted
 				active.Error = "source finished before handoff"

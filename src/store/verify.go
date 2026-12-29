@@ -119,30 +119,3 @@ func (s *Store) Ready() error {
 	}
 	return nil
 }
-
-type Metrics struct {
-	Running     int64
-	Completed   int64
-	Failed      int64
-	Checkpoints int64
-	ActiveNodes int
-}
-
-func (s *Store) Metrics() (Metrics, error) {
-	var out Metrics
-	err := s.transaction(func(tx *sql.Tx) error {
-		if err := tx.QueryRow("SELECT COUNT(*) FILTER(WHERE status='running'),COUNT(*) FILTER(WHERE status='completed'),COUNT(*) FILTER(WHERE status='failed') FROM jobs").Scan(&out.Running, &out.Completed, &out.Failed); err != nil {
-			return err
-		}
-		if err := tx.QueryRow("SELECT COUNT(*) FROM checkpoints").Scan(&out.Checkpoints); err != nil {
-			return err
-		}
-		for id := range s.nodes {
-			if s.available(id) {
-				out.ActiveNodes++
-			}
-		}
-		return nil
-	})
-	return out, err
-}

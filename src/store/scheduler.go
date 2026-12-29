@@ -76,6 +76,7 @@ func (s *Store) NodeSnapshot() ([]core.Node, error) {
 }
 
 func (s *Store) Schedule() (decision *scheduler.Decision, err error) {
+	defer func() { s.observeSchedule(decision, err) }()
 	if err = s.expire(); err != nil {
 		return nil, err
 	}

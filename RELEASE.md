@@ -7,11 +7,11 @@ A release requires evidence, not a status badge. The following gates track the r
 | Gate | Current evidence | Required before a stable release |
 | --- | --- | --- |
 | Durable metadata and blobs | SQLite transactions, fsync, corrupt-blob checks, failed-write injection, legacy import, restart, offline GC, checksummed offline backup/restore | Crash/disk-full boundary tests; independent-host recovery drill |
-| Ownership and recovery | Fenced checkpoints, durable prepare/commit/activate, destination preparation, timeout/cancel, durable drain, SIGTERM evacuation and local SIGKILL automatic recovery verified | Network partitions, destination crash matrix and independent-host recovery |
+| Ownership and recovery | Fenced checkpoints, durable prepare/commit/activate, destination preparation, timeout/cancel, durable drain, SIGTERM evacuation, local SIGKILL automatic recovery, configurable durable deadlines and local HTTP lost-message recovery verified | Network partitions, destination crash matrix and independent-host recovery |
 | Authentication | JWT identity, persistent credential revocation, private TLS renewal and external reload verified | Signing-key/CA rotation, operator scopes, quotas, security review |
 | Workload boundary | Documented ABI, malformed Wasm tests, LRU cache, configurable Wasm memory/step limits, native heap/address-space bounds | Explicit version negotiation, process-tree isolation, adversarial resource tests |
 | Deployment | Docker Compose and Kubernetes integration CI configured | Successful real deployment smoke tests, independent-host report, upgrade procedure |
-| Operations | CLI and SDK inspection, CPU/memory heartbeats, coordinator health/readiness, structured scheduler decisions, worker lifecycle commands and documented drain/recovery | Alerts, detailed Prometheus telemetry and independent-host operations drills |
+| Operations | CLI and SDK inspection, CPU/memory heartbeats, coordinator health/readiness, structured scheduler decisions, worker lifecycle commands, detailed Prometheus metrics and documented drain/recovery | Alerts, transfer instrumentation and independent-host operations drills |
 | Performance | Correctness tests, capacity-aware placement, automatic relocation with tested hysteresis/cooldown, local workload comparisons, durable phase timings and runtime/storage microbenchmarks | Independent-host reproducibility, transfer measurements and statistically robust evaluation |
 
 ## Local verification

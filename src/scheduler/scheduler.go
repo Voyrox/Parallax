@@ -20,6 +20,8 @@ type Config struct {
 	Auto            bool
 	AutoRecover     bool
 	RecoveryBackoff time.Duration
+	RequestTimeout  time.Duration
+	PrepareTimeout  time.Duration
 	Freshness       time.Duration
 	Cooldown        time.Duration
 	Dwell           time.Duration
@@ -29,14 +31,14 @@ type Config struct {
 }
 
 func Default() Config {
-	return Config{Placement: LeastJobs, RecoveryBackoff: 5 * time.Second, Freshness: 8 * time.Second, Cooldown: 60 * time.Second, Dwell: 10 * time.Second, Samples: 3, Budget: 1, Margin: 0.75}
+	return Config{Placement: LeastJobs, RecoveryBackoff: 5 * time.Second, RequestTimeout: 30 * time.Second, PrepareTimeout: 30 * time.Second, Freshness: 8 * time.Second, Cooldown: 60 * time.Second, Dwell: 10 * time.Second, Samples: 3, Budget: 1, Margin: 0.75}
 }
 
 func (c Config) Validate() error {
 	if c.Placement != LeastJobs && c.Placement != RoundRobin && c.Placement != Capacity {
 		return errors.New("invalid placement policy")
 	}
-	if c.Freshness <= 0 || c.Freshness >= core.HeartbeatTTL || c.RecoveryBackoff <= 0 || c.RecoveryBackoff > time.Hour || c.Cooldown <= 0 || c.Dwell <= 0 || c.Samples < 2 || c.Samples > 20 || c.Budget < 1 || c.Budget > 100 || math.IsNaN(c.Margin) || math.IsInf(c.Margin, 0) || c.Margin <= 0 || c.Margin > 1 {
+	if c.Freshness <= 0 || c.Freshness >= core.HeartbeatTTL || c.RecoveryBackoff <= 0 || c.RecoveryBackoff > time.Hour || c.RequestTimeout <= 0 || c.RequestTimeout > time.Hour || c.PrepareTimeout <= 0 || c.PrepareTimeout > time.Hour || c.Cooldown <= 0 || c.Dwell <= 0 || c.Samples < 2 || c.Samples > 20 || c.Budget < 1 || c.Budget > 100 || math.IsNaN(c.Margin) || math.IsInf(c.Margin, 0) || c.Margin <= 0 || c.Margin > 1 {
 		return errors.New("invalid scheduler configuration")
 	}
 	return nil
