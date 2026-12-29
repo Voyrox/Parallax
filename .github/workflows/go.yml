@@ -20,3 +20,5 @@ jobs:
       - run: go build ./...
       - run: npm ci --prefix cli
       - run: npm test --prefix cli
+      - run: node --test sdk/typescript/client.test.mjs examples/cloudflare-worker/src/index.test.mjs
+      - run: ./cli/node_modules/.bin/tsc --noEmit --strict --target ES2023 --module nodenext --moduleResolution nodenext --allowImportingTsExtensions --lib ES2023,DOM sdk/typescript/client.ts examples/cloudflare-worker/src/index.ts

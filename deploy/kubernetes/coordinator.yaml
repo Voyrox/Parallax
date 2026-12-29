@@ -1,0 +1,94 @@
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: parallax-data
+spec:
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests:
+      storage: 1Gi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: parallax-coordinator
+spec:
+  selector:
+    app: parallax-coordinator
+  ports:
+    - name: https
+      port: 8443
+      targetPort: https
+  type: ClusterIP
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: parallax-coordinator
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: parallax-coordinator
+  template:
+    metadata:
+      labels:
+        app: parallax-coordinator
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: coordinator
+          image: parallax:local
+          imagePullPolicy: IfNotPresent
+          args: ["coordinator", "--data", "/data", "--listen", "0.0.0.0:8443", "--tls-cert", "/tls/tls.crt", "--tls-key", "/tls/tls.key"]
+          ports:
+            - name: https
+              containerPort: 8443
+          readinessProbe:
+            exec:
+              command: ["curl", "-fsS", "--cacert", "/tls/tls.crt", "https://localhost:8443/healthz"]
+            periodSeconds: 3
+          livenessProbe:
+            exec:
+              command: ["curl", "-fsS", "--cacert", "/tls/tls.crt", "https://localhost:8443/healthz"]
+            periodSeconds: 10
+            failureThreshold: 3
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests:
+              cpu: 100m
+              memory: 64Mi
+            limits:
+              cpu: "1"
+              memory: 512Mi
+          volumeMounts:
+            - name: data
+              mountPath: /data
+            - name: tls
+              mountPath: /tls
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: parallax-data
+        - name: tls
+          secret:
+            secretName: parallax-tls
+            defaultMode: 0440
+        - name: tmp
+          emptyDir: {}

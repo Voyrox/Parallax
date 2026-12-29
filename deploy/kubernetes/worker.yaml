@@ -1,0 +1,73 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: parallax-worker-NODE_ID
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: parallax-worker
+      node: NODE_ID
+  template:
+    metadata:
+      labels:
+        app: parallax-worker
+        node: NODE_ID
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: worker
+          image: parallax:local
+          imagePullPolicy: IfNotPresent
+          args: ["worker", "--id", "NODE_ID", "--url", "https://parallax-coordinator:8443"]
+          env:
+            - name: SSL_CERT_FILE
+              value: /trust/ca.crt
+            - name: PARALLAX_TOKEN_FILE
+              value: /token/token
+            - name: PARALLAX_URL
+              value: https://parallax-coordinator:8443
+          readinessProbe:
+            exec:
+              command: ["parallax-runtime", "whoami"]
+            periodSeconds: 5
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests:
+              cpu: 100m
+              memory: 64Mi
+            limits:
+              cpu: "1"
+              memory: 512Mi
+          volumeMounts:
+            - name: token
+              mountPath: /token
+              readOnly: true
+            - name: trust
+              mountPath: /trust
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: token
+          secret:
+            secretName: parallax-token-NODE_ID
+            defaultMode: 0440
+        - name: trust
+          configMap:
+            name: parallax-trust
+        - name: tmp
+          emptyDir: {}

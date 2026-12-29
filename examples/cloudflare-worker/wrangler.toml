@@ -1,0 +1,8 @@
+name = "parallax-gateway"
+main = "src/index.ts"
+compatibility_date = "2026-12-01"
+workers_dev = true
+
+[vars]
+PARALLAX_URL = "https://runtime.example.com"
+PARALLAX_MODULE = "REPLACE_WITH_MODULE_DIGEST"

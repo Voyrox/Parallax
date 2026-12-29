@@ -12,7 +12,7 @@ A distributed execution runtime for workloads that don't have to stay on one mac
 [![Platform](https://img.shields.io/badge/Platform-Linux-222222?style=flat-square&logo=linux&logoColor=white)](https://www.kernel.org/)
 [![Status](https://img.shields.io/badge/Status-Experimental-FF9E44?style=flat-square)](#project-status)
 
-[Quick start](#quick-start) · [Write a guest](#write-a-guest) · [Go SDK](#go-sdk) · [Architecture](#architecture) · [Roadmap](plan.md)
+[Quick start](#quick-start) · [Write a guest](#write-a-guest) · [Go SDK](#go-sdk) · [Deployments](#deployments) · [Architecture](#architecture) · [Roadmap](plan.md)
 
 </div>
 
@@ -59,7 +59,7 @@ Parallax explores an alternative: make the workload's state portable, keep owner
 | Coordinator | Job placement, persistent checkpoints, generation fencing and ownership |
 | Worker | Execute steps in a compatible guest runtime and submit progress |
 | CLI | Authenticate, deploy, submit, inspect, migrate and recover |
-| Go SDK | Integrate the runtime into an existing service |
+| Go and TypeScript SDKs | Integrate the runtime into an existing service or edge function |
 
 ## Quick start
 
@@ -267,6 +267,95 @@ PARALLAX_TOKEN="$(parallax token --data data --role operator --subject sdk)" \
 
 The migration request is asynchronous; `Wait` polls for job completion.
 
+## Deployments
+
+| Platform | Role | Quick start |
+| --- | --- | --- |
+| Docker | Self-hosted coordinator + workers | docker compose up --build -d |
+| Kubernetes | Persistent coordinator + individually authenticated worker pods | sh deploy/kubernetes/up.sh |
+| Cloudflare Workers | HTTPS client / edge gateway to Parallax | See [Worker example](examples/cloudflare-worker/) |
+
+### Docker Compose
+
+~~~sh
+docker compose up --build -d
+docker compose ps
+~~~
+
+The local stack starts a coordinator, two Wasm-capable workers and a one-shot credential bootstrap service. The coordinator is bound to host loopback on port 8443, and the workers communicate over TLS with individual tokens. Checkpoints, signing key, local TLS certificate and worker credentials persist in separate named volumes.
+
+Enable trusted native guests explicitly with both Compose files:
+
+~~~sh
+docker compose -f compose.yaml -f compose.native.yaml up --build -d
+~~~
+
+On your host, install the CLI as described above, then export the local certificate and issue an operator token:
+
+~~~sh
+docker compose cp coordinator:/tls/tls.crt /tmp/parallax-ca.crt
+export SSL_CERT_FILE=/tmp/parallax-ca.crt
+docker compose exec coordinator parallax-runtime token --data /data --role operator --subject local
+parallax login https://localhost:8443
+parallax nodes
+~~~
+
+For the default Wasm-only configuration, deploy the included batch.wasm and binary input as shown above. For the native overlay, the script examples also work. The image includes Go runtime binaries, Node.js and Python, but native execution remains opt-in.
+
+To recreate expired worker credentials, stop the stack with docker compose down and start it again. Do not use down -v unless you intend to delete persistent checkpoints and keys. The generated certificate is for local development, not a public deployment.
+
+### Kubernetes
+
+Build the image and make it available to your cluster. For a local kind cluster:
+
+~~~sh
+docker build -t parallax:local .
+kind load docker-image parallax:local
+sh deploy/kubernetes/up.sh
+~~~
+
+For another cluster, publish your own image to an authorized registry and set PARALLAX_IMAGE to its accessible image reference before running the script. Kubernetes needs a default storage class or a provisioned matching persistent volume.
+
+The installer creates a namespace, persistent volume claim, single coordinator, ClusterIP service, local TLS certificate, per-worker Secrets and two one-replica worker Deployments. Workers use separate identities rather than sharing one token or scaling replicas with the same node ID. Recreate strategy avoids ordinary rolling-update overlap. This is a Kubernetes deployment, not yet an operator or automatic scheduler.
+
+Set PARALLAX_NAMESPACE to select a different namespace; PARALLAX_NATIVE_GUESTS=1 explicitly enables native guests. Use a separate terminal for port-forwarding:
+
+~~~sh
+kubectl -n parallax port-forward svc/parallax-coordinator 8443:8443
+~~~
+
+Then configure your workstation:
+
+~~~sh
+kubectl -n parallax get configmap parallax-trust -o jsonpath='{.data.ca\.crt}' > /tmp/parallax-ca.crt
+export SSL_CERT_FILE=/tmp/parallax-ca.crt
+kubectl -n parallax exec deployment/parallax-coordinator -- parallax-runtime token --data /data --role operator --subject local
+parallax login https://localhost:8443
+parallax nodes
+~~~
+
+The script generates development TLS credentials and initial worker tokens. For production, use appropriate certificate provisioning, restricted Kubernetes Secret access and token rotation; the current example uses 30-day worker tokens. Individual worker replica scaling, draining, automatic recovery and scheduling remain future work.
+
+### Cloudflare Workers
+
+A Cloudflare Worker can act as an edge API that submits long-running work to Parallax and returns a job ID immediately. The computation executes on your own Parallax worker nodes, not inside Cloudflare's isolates.
+
+~~~ts
+import { Parallax } from './sdk/typescript/client.ts';
+
+export default {
+    async fetch(request, env) {
+        const client = new Parallax(env.PARALLAX_URL, env.PARALLAX_TOKEN);
+        const job = await client.submit("batch", { limit: 10000 });
+        return Response.json({ id: job.id, status: job.status }, { status: 202 });
+    },
+};
+~~~
+
+The example above illustrates the SDK interface; do not publish an unprotected submission endpoint. The complete [Cloudflare Worker gateway](examples/cloudflare-worker/) uses a separate caller token, a fixed deployed module digest, input validation and restricted output. API credentials remain server-side in Worker secrets.
+
+The coordinator must have a publicly reachable HTTPS endpoint with a certificate accepted by Cloudflare; the local development certificates from Docker and Kubernetes are not suitable for this. See the [example instructions](examples/cloudflare-worker/README.md) for deployment, authentication and polling.
+
 ## Architecture
 
 ~~~mermaid
@@ -415,6 +504,8 @@ All five workloads completed with the expected sum after a handoff between two l
 - Cross-host validation, credential revocation and certificate management.
 - Native interpreter sandboxing and dependency packaging.
 
+Docker Compose and Kubernetes manifests include authenticated migration smoke tests in CI; the Cloudflare gateway can be bundled with Wrangler. These integrations are not proof of production cluster operation.
+
 The current single coordinator is authoritative and persists state using atomically replaced JSON. The runtime does not yet support arbitrary process snapshots, automatic relocation, or untrusted native guests. See [plan.md](plan.md) for the full roadmap.
 
 ## Development
@@ -425,6 +516,7 @@ go test -race ./...
 go vet ./...
 npm ci --prefix cli
 npm test --prefix cli
+node --test sdk/typescript/client.test.mjs examples/cloudflare-worker/src/index.test.mjs
 go test ./integration -bench=. -run='^$'
 ~~~
 
@@ -432,6 +524,8 @@ go test ./integration -bench=. -run='^$'
 | --- | --- |
 | src/ | Coordinator API, storage, worker, authentication and guest runtimes |
 | sdk/go/ | Go client |
+| sdk/typescript/ | Fetch-based TypeScript client for edge runtimes |
+| deploy/ | Docker and Kubernetes bootstrap configuration and smoke tests |
 | cli/ | TypeScript terminal interface |
 | examples/ | Runnable guest workloads |
 | integration/ | Runtime, recovery, migration and authorization tests |

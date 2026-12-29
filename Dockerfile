@@ -1,0 +1,22 @@
+FROM golang:1.24-bookworm AS build
+WORKDIR /build
+COPY go.mod go.sum ./
+RUN go mod download
+COPY main.go ./
+COPY src ./src
+COPY sdk/go ./sdk/go
+RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /parallax-runtime .
+
+FROM node:24-bookworm-slim
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl openssl python3 && rm -rf /var/lib/apt/lists/* \
+    && mkdir -p /data /tls /trust /tokens/a /tokens/b /token \
+    && touch /data/.keep /tls/.keep /trust/.keep /tokens/a/.keep /tokens/b/.keep /token/.keep \
+    && chown -R node:node /data /tls /trust /tokens /token
+COPY --from=build /parallax-runtime /usr/local/bin/parallax-runtime
+COPY deploy/docker/bootstrap.sh /usr/local/bin/parallax-bootstrap
+RUN chmod 755 /usr/local/bin/parallax-bootstrap
+USER node
+WORKDIR /data
+EXPOSE 8443
+ENTRYPOINT ["parallax-runtime"]
+CMD ["coordinator", "--data", "/data"]

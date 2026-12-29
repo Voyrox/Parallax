@@ -41,3 +41,8 @@ go.work.sum
 /cli/node_modules/
 /cli/dist/
 /input.json
+
+/examples/cloudflare-worker/.wrangler/
+/examples/cloudflare-worker/.dev.vars
+/examples/cloudflare-worker/.dev.vars.*
+/examples/cloudflare-worker/node_modules/

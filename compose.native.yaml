@@ -1,0 +1,5 @@
+services:
+  worker-a:
+    command: ["worker", "--id", "node-a", "--url", "https://coordinator:8443", "--allow-native-guest"]
+  worker-b:
+    command: ["worker", "--id", "node-b", "--url", "https://coordinator:8443", "--allow-native-guest"]

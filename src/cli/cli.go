@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"strings"
 	"time"
 
 	parallax "github.com/Voyrox/Parallax/sdk/go"
@@ -33,7 +34,11 @@ func Execute(ctx context.Context, args []string) error {
 	if args[0] == "token" {
 		return token(args[1:])
 	}
-	client, err := parallax.Connect(env("PARALLAX_URL", "http://127.0.0.1:8080"), os.Getenv("PARALLAX_TOKEN"))
+	credential, err := readToken()
+	if err != nil {
+		return err
+	}
+	client, err := parallax.Connect(env("PARALLAX_URL", "http://127.0.0.1:8080"), credential)
 	if err != nil {
 		return err
 	}
@@ -180,7 +185,11 @@ func runWorker(ctx context.Context, args []string) error {
 	if *id == "" || *interval <= 0 || *timeout <= 0 || *interval+*timeout >= 15*time.Second {
 		return errors.New("worker requires --id and positive interval + timeout below 15s")
 	}
-	client, err := parallax.Connect(*url, os.Getenv("PARALLAX_TOKEN"))
+	credential, err := readToken()
+	if err != nil {
+		return err
+	}
+	client, err := parallax.Connect(*url, credential)
 	if err != nil {
 		return err
 	}
@@ -215,4 +224,31 @@ func token(args []string) error {
 	}
 	fmt.Println(raw)
 	return nil
+}
+
+func readToken() (string, error) {
+	if token := os.Getenv("PARALLAX_TOKEN"); token != "" {
+		return token, nil
+	}
+	path := os.Getenv("PARALLAX_TOKEN_FILE")
+	if path == "" {
+		return "", nil
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	raw, err := io.ReadAll(io.LimitReader(f, 4097))
+	if err != nil {
+		return "", err
+	}
+	if len(raw) > 4096 {
+		return "", errors.New("token file exceeds limit")
+	}
+	token := strings.TrimSpace(string(raw))
+	if token == "" {
+		return "", errors.New("empty token file")
+	}
+	return token, nil
 }

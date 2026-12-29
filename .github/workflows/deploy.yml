@@ -1,0 +1,43 @@
+name: Deployment smoke tests
+on: [push, pull_request]
+jobs:
+  docker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker compose up --build -d --wait --wait-timeout 180
+      - name: Verify authenticated migration
+        run: |
+          docker compose cp coordinator:/tls/tls.crt /tmp/parallax-ca.crt
+          export SSL_CERT_FILE=/tmp/parallax-ca.crt
+          export PARALLAX_URL=https://localhost:8443
+          export PARALLAX_TOKEN="$(docker compose exec -T coordinator parallax-runtime token --data /data --role operator --subject ci)"
+          python3 deploy/smoke.py
+      - if: failure()
+        run: docker compose logs --no-color
+      - if: always()
+        run: docker compose down -v
+  kubernetes:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: helm/kind-action@v1
+        with:
+          cluster_name: parallax
+      - run: |
+          docker build -t parallax:local .
+          kind load docker-image parallax:local --name parallax
+          sh deploy/kubernetes/up.sh
+      - name: Verify authenticated migration
+        run: |
+          kubectl -n parallax get configmap parallax-trust -o jsonpath='{.data.ca\.crt}' > /tmp/parallax-ca.crt
+          kubectl -n parallax port-forward svc/parallax-coordinator 8443:8443 &
+          trap 'kill $!' EXIT
+          export SSL_CERT_FILE=/tmp/parallax-ca.crt
+          export PARALLAX_URL=https://localhost:8443
+          export PARALLAX_TOKEN="$(kubectl -n parallax exec deployment/parallax-coordinator -- parallax-runtime token --data /data --role operator --subject ci)"
+          python3 deploy/smoke.py
+      - if: failure()
+        run: |
+          kubectl -n parallax get pods
+          kubectl -n parallax describe pods

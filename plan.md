@@ -139,14 +139,16 @@ The existing integration benchmark measures a Wasm step. Measure interpreter sta
 
 ## 9. Deployment and release
 
-- [ ] Package coordinator/worker binaries with documented systemd and container deployment examples.
-- [ ] Provide sample configuration for two independently hosted nodes, certificate provisioning, credential rotation and durable storage.
+- [ ] Package coordinator/worker binaries with documented systemd and versioned registry releases.
+- [ ] Validate Docker Compose and Kubernetes deployments on independent hosts; add production certificate provisioning, credential rotation, and backup/restore for persistent volumes.
+- [ ] Add a Kubernetes operator or controller for distinct worker identities, safe draining, scaling and recovery.
+- [ ] Add scoped edge client credentials and rate limits for the Cloudflare Worker gateway; validate against a deployed edge instance.
 - [ ] Add an upgrade/backup/restore procedure and release workflow with reproducible build artifacts.
 - [ ] Publish a release-gate checklist covering guest compatibility, fault recovery, security limitations, migration correctness and benchmark reproducibility.
 
 ## Deferred research
 
-These are not required for the next release: transparent instruction-level Wasm migration; native/JIT stack transfer; migration of open sockets or arbitrary external side effects; replicated consensus-based coordinator; public multi-tenant hosting; dashboard; and Kubernetes integration.
+These are not required for the next release: transparent instruction-level Wasm migration; native/JIT stack transfer; migration of open sockets or arbitrary external side effects; replicated consensus-based coordinator; public multi-tenant hosting; dashboard; and transparent execution of native Parallax workers inside edge isolates.
 
 Preserve cooperative safe-point semantics and fenced commits until the broader capabilities have their own tested correctness model. Arbitrary third-party effects require idempotency or transactional integration; the runtime does not guarantee exactly-once execution.
 

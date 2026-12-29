@@ -1,0 +1,16 @@
+.git
+data
+cli/node_modules
+cli/dist
+examples/cloudflare-worker/node_modules
+examples/cloudflare-worker/.wrangler
+*.pem
+*.key
+*.crt
+*.token
+.env
+.env.*
+parallax
+parallax-runtime
+input.bin
+input.json
