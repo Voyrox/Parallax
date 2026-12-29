@@ -4,7 +4,17 @@ A distributed WebAssembly runtime for checkpointable workloads that can move bet
 
 Parallax executes bounded Wasm steps using Go and wazero. A coordinator persists each checkpoint, tracks ownership, and can transfer a job to another worker at its next safe point. Developers submit jobs via HTTP or the Go SDK; workers handle execution and operators can request migration without restarting the computation.
 
-**Status:** experimental MVP for trusted Linux infrastructure. Cooperative checkpoints only; no native stack, socket, arbitrary instruction or external process migration.
+**Status:** working experimental MVP for trusted Linux infrastructure. Cooperative checkpoint migration has been validated using a coordinator and two separate worker processes. Full infrastructure automation and production hardening remain in development.
+
+## Features
+
+- Real WebAssembly execution through wazero, with memory limits, step timeouts and guest ABI validation.
+- CLI, HTTP control plane and Go client SDK.
+- Named worker nodes, heartbeat registration and least-assigned-job initial placement.
+- Durable checkpoints, module and input digests, and restart recovery.
+- Manual migration at the next committed safe point, with ownership generations and sequence-based fencing.
+- Explicit recovery of a worker whose heartbeat expires.
+- Integration tests, race detection, CI and a reproducible example Wasm module.
 
 ## Architecture
 
@@ -17,6 +27,22 @@ flowchart LR
 ```
 
 Each worker retrieves its assignment, runs one bounded step in a sandboxed module, exports guest state and submits it with the expected job generation and sequence. A manual migration request marks the destination. The next accepted step commits the checkpoint and changes the owner atomically; the previous generation cannot commit again. The destination restores from the durable checkpoint on its next poll.
+
+## Verified migration
+
+A batch Wasm workload was migrated between two separate worker processes in a local end-to-end demonstration. The destination resumed from the committed checkpoint rather than restarting the computation.
+
+| Observation | Result |
+| --- | --- |
+| Input | 20,000 integers |
+| Source checkpoint observed before request | 3 |
+| Destination checkpoint observed after handoff | 6 |
+| Final ownership generation | 2 |
+| Completed checkpoints | 200 |
+| Expected result | 200,010,000 |
+| Actual result | 200,010,000 |
+
+This verifies checkpoint continuity and result correctness for the example workload. It is not a throughput benchmark or proof of transparent migration on arbitrary workloads. Distributed deployment across separate physical hosts is still to be validated.
 
 ## Quick start
 
@@ -55,7 +81,7 @@ Use `PARALLAX_URL` to point client commands at another coordinator. Workers also
 
 ## Application integration
 
-A backend can load a module and submit a job:
+A backend can submit a job after deploying a compatible module. Import the SDK as `parallax "github.com/Voyrox/Parallax/sdk/go"`:
 
 ```go
 client := parallax.NewClient("http://127.0.0.1:8080")
@@ -94,9 +120,17 @@ go vet ./...
 go test ./integration -bench=. -run='^$'
 ```
 
-Tests exercise actual Wasm execution, safe-point migration, stale generation rejection, duplicate checkpoint fencing, coordinator restart, expired-owner recovery and corrupted state rejection.
+Tests exercise actual Wasm execution, safe-point migration, stale generation rejection, duplicate checkpoint fencing, coordinator restart, expired-owner recovery and corrupted state rejection. `go test ./...`, `go test -race ./...`, `go vet ./...` and binary compilation passed during MVP development. GitHub Actions is configured to check formatting, vet, race tests and compilation.
 
-See [plan.md](plan.md) for the implementation roadmap.
+## What's next
+
+1. Versioned checkpoint schema, SQLite persistence and independent blob storage.
+2. Durable migration requests, destination preparation and cancellation/retry logic.
+3. Resource telemetry, automatic placement and migration policies.
+4. Authentication, TLS, observability and failure testing across actual hosts.
+5. Reproducible benchmarks and deployment packaging.
+
+See [plan.md](plan.md) for the remaining implementation tasks.
 
 ## Limitations
 
