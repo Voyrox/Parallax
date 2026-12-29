@@ -106,80 +106,84 @@ func (s *Store) RequestMigration(id, target, requestID string, recovery bool) (c
 		return out, err
 	}
 	err := s.transaction(func(tx *sql.Tx) error {
-		j, err := scanJob(tx.QueryRow("SELECT "+jobColumns+" FROM jobs WHERE id=?", id))
-		if err != nil {
-			return err
-		}
-		previous := j
-		if requestID != "" {
-			existing, err := scanMigration(tx.QueryRow("SELECT "+migrationColumns+" FROM migrations WHERE job_id=? AND request_id=?", id, requestID))
-			if err == nil {
-				if existing.Destination != target || existing.Recovery != recovery {
-					return ErrConflict
-				}
-				out, err = s.hydrate(tx, j)
-				return err
-			}
-			if !errors.Is(err, ErrNotFound) {
-				return err
-			}
-		}
-		active, err := currentMigration(tx, id)
-		if err != nil && !errors.Is(err, ErrNotFound) {
-			return err
-		}
-		if active.ID != "" && active.Destination == target && active.Recovery == recovery {
-			if requestID != "" {
-				return ErrConflict
-			}
-			out, err = s.hydrate(tx, j)
-			return err
-		}
-		var language string
-		if err = tx.QueryRow("SELECT language FROM modules WHERE digest=?", j.Module).Scan(&language); err != nil {
-			return err
-		}
-		if j.Status != core.Running || j.Owner == target || !s.eligible(target, language) {
-			return ErrConflict
-		}
-		if recovery && s.available(j.Owner) {
-			return ErrConflict
-		}
-		if active.ID != "" {
-			if !recovery {
-				return ErrConflict
-			}
-			if active.Status == core.MigrationCommitted || active.Status == core.MigrationActivated {
-				active.Status = core.MigrationRecoveryRequired
-			} else {
-				active.Status = core.MigrationAborted
-			}
-			active.Error = "superseded by expired-owner recovery"
-			if err = saveMigration(tx, active, time.Now()); err != nil {
-				return err
-			}
-		}
-		random := make([]byte, 16)
-		if _, err = rand.Read(random); err != nil {
-			return err
-		}
-		now := time.Now()
-		status := core.MigrationRequested
-		if recovery {
-			status = core.MigrationPreparing
-		}
-		_, err = tx.Exec("INSERT INTO migrations("+migrationColumns+") VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)", hex.EncodeToString(random), j.ID, requestID, j.Owner, target, j.Generation, j.Sequence, j.StateDigest, status, recovery, now.UnixNano(), now.UnixNano(), now.Add(migrationTimeout).UnixNano(), "")
-		if err != nil {
-			return err
-		}
-		j.Target = target
-		out, err = s.hydrate(tx, j)
-		if err != nil {
-			return err
-		}
-		return s.updateJob(tx, j, previous)
+		return s.requestMigration(tx, id, target, requestID, recovery, &out)
 	})
 	return out, err
+}
+
+func (s *Store) requestMigration(tx *sql.Tx, id, target, requestID string, recovery bool, out *core.Job) error {
+	j, err := scanJob(tx.QueryRow("SELECT "+jobColumns+" FROM jobs WHERE id=?", id))
+	if err != nil {
+		return err
+	}
+	previous := j
+	if requestID != "" {
+		existing, err := scanMigration(tx.QueryRow("SELECT "+migrationColumns+" FROM migrations WHERE job_id=? AND request_id=?", id, requestID))
+		if err == nil {
+			if existing.Destination != target || existing.Recovery != recovery {
+				return ErrConflict
+			}
+			*out, err = s.hydrate(tx, j)
+			return err
+		}
+		if !errors.Is(err, ErrNotFound) {
+			return err
+		}
+	}
+	active, err := currentMigration(tx, id)
+	if err != nil && !errors.Is(err, ErrNotFound) {
+		return err
+	}
+	if active.ID != "" && active.Destination == target && active.Recovery == recovery {
+		if requestID != "" {
+			return ErrConflict
+		}
+		*out, err = s.hydrate(tx, j)
+		return err
+	}
+	var language string
+	if err = tx.QueryRow("SELECT language FROM modules WHERE digest=?", j.Module).Scan(&language); err != nil {
+		return err
+	}
+	if j.Status != core.Running || j.Owner == target || !s.eligible(target, language) {
+		return ErrConflict
+	}
+	if recovery && s.available(j.Owner) {
+		return ErrConflict
+	}
+	if active.ID != "" {
+		if !recovery {
+			return ErrConflict
+		}
+		if active.Status == core.MigrationCommitted || active.Status == core.MigrationActivated {
+			active.Status = core.MigrationRecoveryRequired
+		} else {
+			active.Status = core.MigrationAborted
+		}
+		active.Error = "superseded by expired-owner recovery"
+		if err = saveMigration(tx, active, time.Now()); err != nil {
+			return err
+		}
+	}
+	random := make([]byte, 16)
+	if _, err = rand.Read(random); err != nil {
+		return err
+	}
+	now := time.Now()
+	status := core.MigrationRequested
+	if recovery {
+		status = core.MigrationPreparing
+	}
+	_, err = tx.Exec("INSERT INTO migrations("+migrationColumns+") VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)", hex.EncodeToString(random), j.ID, requestID, j.Owner, target, j.Generation, j.Sequence, j.StateDigest, status, recovery, now.UnixNano(), now.UnixNano(), now.Add(migrationTimeout).UnixNano(), "")
+	if err != nil {
+		return err
+	}
+	j.Target = target
+	*out, err = s.hydrate(tx, j)
+	if err != nil {
+		return err
+	}
+	return s.updateJob(tx, j, previous)
 }
 
 func (s *Store) Migration(id string) (core.Migration, error) {

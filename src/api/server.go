@@ -219,7 +219,12 @@ func (s *Server) nodes(w http.ResponseWriter, r *http.Request) {
 	if !permitted(w, r, auth.Operator, "") {
 		return
 	}
-	write(w, http.StatusOK, s.store.Nodes())
+	nodes, err := s.store.NodeSnapshot()
+	if err != nil {
+		failure(w, err)
+		return
+	}
+	write(w, http.StatusOK, nodes)
 }
 
 func (s *Server) register(w http.ResponseWriter, r *http.Request) {
@@ -230,7 +235,7 @@ func (s *Server) register(w http.ResponseWriter, r *http.Request) {
 	if r.ContentLength != 0 && !decode(w, r, &node) {
 		return
 	}
-	if err := s.store.RegisterLanguages(r.PathValue("node"), node.Languages); err != nil {
+	if err := s.store.RegisterResources(r.PathValue("node"), node.Languages, node.Resources); err != nil {
 		failure(w, err)
 		return
 	}

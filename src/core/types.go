@@ -35,7 +35,19 @@ type Module struct {
 	Code     []byte `json:"code,omitempty"`
 }
 
+type Resources struct {
+	CPUPercent      float64 `json:"cpu_percent"`
+	MemoryAvailable uint64  `json:"memory_available"`
+	MemoryTotal     uint64  `json:"memory_total"`
+	Scope           string  `json:"scope"`
+}
+
 type Node struct {
+	Resources    *Resources `json:"resources,omitempty"`
+	ResourceAt   *time.Time `json:"resource_at,omitempty"`
+	RunningJobs  int        `json:"running_jobs,omitempty"`
+	ReservedJobs int        `json:"reserved_jobs,omitempty"`
+
 	Languages []string  `json:"languages,omitempty"`
 	ID        string    `json:"id"`
 	LastSeen  time.Time `json:"last_seen"`

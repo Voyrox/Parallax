@@ -18,6 +18,7 @@ import (
 	"github.com/Voyrox/Parallax/src/api"
 	"github.com/Voyrox/Parallax/src/auth"
 	certmgr "github.com/Voyrox/Parallax/src/cert"
+	"github.com/Voyrox/Parallax/src/scheduler"
 	"github.com/Voyrox/Parallax/src/store"
 	"github.com/Voyrox/Parallax/src/worker"
 )
@@ -125,8 +126,23 @@ func coordinator(ctx context.Context, args []string) error {
 	cert := fs.String("tls-cert", "", "TLS certificate file")
 	key := fs.String("tls-key", "", "TLS private key file")
 	managed := fs.Bool("managed-tls", false, "use private CA and automatically renew the server certificate")
+	config := scheduler.Default()
+	fs.StringVar(&config.Placement, "placement", config.Placement, "least-jobs, round-robin or capacity")
+	fs.BoolVar(&config.Auto, "auto-migrate", false, "automatically relocate overloaded workers")
+	fs.DurationVar(&config.Cooldown, "migration-cooldown", config.Cooldown, "minimum time between migrations of a job")
+	fs.DurationVar(&config.Dwell, "migration-dwell", config.Dwell, "minimum age of a checkpointed job")
+	fs.IntVar(&config.Budget, "migration-budget", config.Budget, "maximum concurrent migrations")
+	fs.IntVar(&config.Samples, "migration-samples", config.Samples, "consecutive fresh overload samples")
+	fs.Float64Var(&config.Margin, "migration-margin", config.Margin, "minimum projected load-score improvement")
+	interval := fs.Duration("scheduler-interval", 2*time.Second, "scheduler evaluation interval")
 	if err := fs.Parse(args); err != nil {
 		return err
+	}
+	if err := config.Validate(); err != nil {
+		return err
+	}
+	if *interval <= 0 || *interval >= config.Freshness {
+		return errors.New("scheduler interval must be positive and below telemetry freshness")
 	}
 	host, _, err := net.SplitHostPort(*listen)
 	if err != nil {
@@ -148,6 +164,9 @@ func coordinator(ctx context.Context, args []string) error {
 		return err
 	}
 	defer s.Close()
+	if err = s.ConfigureScheduler(config); err != nil {
+		return err
+	}
 	var handler http.Handler
 	if *insecure {
 		handler = api.New(s)
@@ -194,7 +213,30 @@ func coordinator(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	slog.Info("coordinator started", "listen", ln.Addr())
+	slog.Info("coordinator started", "listen", ln.Addr(), "placement", config.Placement, "auto_migrate", config.Auto)
+	if config.Auto {
+		schedulerCtx, stop := context.WithCancel(ctx)
+		done := make(chan struct{})
+		defer func() { stop(); <-done }()
+		go func() {
+			defer close(done)
+			ticker := time.NewTicker(*interval)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-schedulerCtx.Done():
+					return
+				case <-ticker.C:
+					decision, err := s.Schedule()
+					if err != nil {
+						slog.Error("scheduler", "error", err)
+					} else if decision != nil {
+						slog.Info("automatic migration", "job", decision.JobID, "source", decision.Source, "target", decision.Target, "score_improvement", decision.Improvement, "request_id", decision.RequestID)
+					}
+				}
+			}
+		}()
+	}
 	done := make(chan error, 1)
 	go func() {
 		if server.TLSConfig != nil {
@@ -229,11 +271,15 @@ func runWorker(ctx context.Context, args []string) error {
 	interval := fs.Duration("interval", 250*time.Millisecond, "poll interval")
 	timeout := fs.Duration("step-timeout", 2*time.Second, "maximum step time")
 	native := fs.Bool("allow-native-guest", false, "execute trusted JavaScript, TypeScript and Python with worker privileges")
+	memory := fs.Uint("wasm-memory-pages", 256, "maximum Wasm linear memory pages (64 KiB each)")
+	cache := fs.Int("wasm-cache", 64, "maximum cached compiled modules")
+	nodeHeap := fs.Int("node-heap-mb", 128, "Node.js old-space heap limit in MiB")
+	pythonMemory := fs.Int("python-memory-mb", 256, "Python address-space limit in MiB")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	if *id == "" || *interval <= 0 || *timeout <= 0 || *interval+*timeout >= 15*time.Second {
-		return errors.New("worker requires --id and positive interval + timeout below 15s")
+	if *id == "" || *interval <= 0 || *timeout <= 0 || *interval+*timeout >= 15*time.Second || *memory < 1 || *memory > 4096 || *cache < 1 || *cache > 256 || *nodeHeap < 16 || *nodeHeap > 4096 || *pythonMemory < 16 || *pythonMemory > 4096 {
+		return errors.New("worker requires --id, positive interval + timeout below 15s, memory pages 1–4096, cache entries 1–256 and native memory limits 16–4096 MiB")
 	}
 	credential, err := readToken()
 	if err != nil {
@@ -250,7 +296,7 @@ func runWorker(ctx context.Context, args []string) error {
 	if identity.Role != "local" && (identity.Role != auth.Worker || identity.Subject != *id) {
 		return errors.New("worker token must match worker ID")
 	}
-	w := worker.Worker{ID: *id, Client: client, Interval: *interval, StepTimeout: *timeout, AllowNativeGuest: *native}
+	w := worker.Worker{ID: *id, Client: client, Interval: *interval, StepTimeout: *timeout, AllowNativeGuest: *native, WasmMemoryPages: uint32(*memory), WasmCache: *cache, NodeHeapMB: *nodeHeap, PythonMemoryMB: *pythonMemory}
 	slog.Info("worker started", "id", *id)
 	return w.Run(ctx)
 }

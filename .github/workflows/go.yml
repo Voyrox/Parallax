@@ -22,4 +22,4 @@ jobs:
       - run: npm test --prefix cli
       - run: node --test sdk/typescript/client.test.mjs examples/cloudflare-worker/src/index.test.mjs
       - run: ./cli/node_modules/.bin/tsc --noEmit --strict --target ES2023 --module nodenext --moduleResolution nodenext --allowImportingTsExtensions --lib ES2023,DOM sdk/typescript/client.ts examples/cloudflare-worker/src/index.ts
-      - run: python3 -m py_compile deploy/cross_host.py deploy/smoke.py
+      - run: python3 -m py_compile deploy/cross_host.py deploy/smoke.py deploy/scheduler_smoke.py

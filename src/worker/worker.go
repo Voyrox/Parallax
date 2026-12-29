@@ -10,6 +10,7 @@ import (
 	parallax "github.com/Voyrox/Parallax/sdk/go"
 	"github.com/Voyrox/Parallax/src/core"
 	"github.com/Voyrox/Parallax/src/script"
+	"github.com/Voyrox/Parallax/src/telemetry"
 	"github.com/Voyrox/Parallax/src/wasm"
 )
 
@@ -19,15 +20,40 @@ type Worker struct {
 	Client           *parallax.Client
 	Interval         time.Duration
 	StepTimeout      time.Duration
+	sampler          telemetry.Sampler
+	WasmMemoryPages  uint32
+	WasmCache        int
+	NodeHeapMB       int
+	PythonMemoryMB   int
 }
 
 func (w *Worker) Run(ctx context.Context) error {
-	r := wasm.New(ctx)
+	pages, cache := w.WasmMemoryPages, w.WasmCache
+	if pages == 0 {
+		pages = 256
+	}
+	if cache == 0 {
+		cache = 64
+	}
+	r, err := wasm.NewWithLimits(ctx, pages, cache)
+	if err != nil {
+		return err
+	}
 	defer r.Close(context.Background())
 	var scripts *script.Runtime
 	languages := []string{core.LanguageWasm}
 	if w.AllowNativeGuest {
-		scripts = script.New(ctx)
+		nodeHeap, pythonMemory := w.NodeHeapMB, w.PythonMemoryMB
+		if nodeHeap == 0 {
+			nodeHeap = 128
+		}
+		if pythonMemory == 0 {
+			pythonMemory = 256
+		}
+		scripts, err = script.NewWithLimits(ctx, nodeHeap, pythonMemory)
+		if err != nil {
+			return err
+		}
 		languages = append(languages, scripts.Languages()...)
 		slog.Warn("native guests enabled; trusted code only", "languages", languages)
 	}
@@ -54,7 +80,7 @@ func (w *Worker) Run(ctx context.Context) error {
 }
 
 func (w *Worker) runStep(ctx context.Context, r *wasm.Runtime, scripts *script.Runtime, languages []string) error {
-	if err := w.Client.RegisterLanguages(ctx, w.ID, languages); err != nil {
+	if err := w.Client.RegisterResources(ctx, w.ID, languages, w.sampler.Next(time.Now())); err != nil {
 		return err
 	}
 	preparation, err := w.Client.Preparation(ctx, w.ID)

@@ -16,6 +16,7 @@ import (
 
 	"github.com/Voyrox/Parallax/src/core"
 	"github.com/Voyrox/Parallax/src/db"
+	"github.com/Voyrox/Parallax/src/scheduler"
 )
 
 var (
@@ -73,11 +74,12 @@ type legacyState struct {
 }
 
 type Store struct {
-	mu    sync.Mutex
-	db    *sql.DB
-	lock  *os.File
-	blobs blobs
-	nodes map[string]core.Node
+	mu     sync.Mutex
+	db     *sql.DB
+	lock   *os.File
+	blobs  blobs
+	nodes  map[string]core.Node
+	policy *scheduler.Policy
 }
 
 type rowScanner interface{ Scan(...any) error }
@@ -99,7 +101,7 @@ func Open(dir string) (*Store, error) {
 		lock.Close()
 		return nil, fmt.Errorf("data directory already in use: %w", err)
 	}
-	s := &Store{lock: lock, blobs: blobs{dir: filepath.Join(dir, "blobs")}, nodes: map[string]core.Node{}}
+	s := &Store{lock: lock, blobs: blobs{dir: filepath.Join(dir, "blobs")}, nodes: map[string]core.Node{}, policy: scheduler.New(scheduler.Default())}
 	fail := func(err error) (*Store, error) { s.Close(); return nil, err }
 	if err = os.MkdirAll(s.blobs.dir, 0700); err != nil {
 		return fail(err)
@@ -226,7 +228,11 @@ func (s *Store) Deploy(m core.Module) (core.Module, error) {
 func (s *Store) Register(id string) error { return s.RegisterLanguages(id, nil) }
 
 func (s *Store) RegisterLanguages(id string, languages []string) error {
-	if !validID(id) || len(languages) > 4 {
+	return s.RegisterResources(id, languages, nil)
+}
+
+func (s *Store) RegisterResources(id string, languages []string, resources *core.Resources) error {
+	if !validID(id) || len(languages) > 4 || resources != nil && !scheduler.ValidResources(*resources) {
 		return ErrInvalid
 	}
 	for _, language := range languages {
@@ -236,7 +242,17 @@ func (s *Store) RegisterLanguages(id string, languages []string) error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.nodes[id] = core.Node{ID: id, LastSeen: time.Now().UTC(), Languages: append([]string(nil), languages...)}
+	now := time.Now().UTC()
+	node := s.nodes[id]
+	node.ID = id
+	node.LastSeen = now
+	node.Languages = append([]string(nil), languages...)
+	if resources != nil {
+		copy := *resources
+		node.Resources = &copy
+		node.ResourceAt = &now
+	}
+	s.nodes[id] = node
 	return nil
 }
 
@@ -249,13 +265,25 @@ func (s *Store) eligible(id, language string) bool {
 	return s.available(id) && core.Supports(s.nodes[id].Languages, language)
 }
 
+func cloneNode(node core.Node) core.Node {
+	node.Languages = append([]string(nil), node.Languages...)
+	if node.Resources != nil {
+		r := *node.Resources
+		node.Resources = &r
+	}
+	if node.ResourceAt != nil {
+		at := *node.ResourceAt
+		node.ResourceAt = &at
+	}
+	return node
+}
+
 func (s *Store) Nodes() []core.Node {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	out := make([]core.Node, 0, len(s.nodes))
 	for _, node := range s.nodes {
-		node.Languages = append([]string(nil), node.Languages...)
-		out = append(out, node)
+		out = append(out, cloneNode(node))
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
 	return out
@@ -333,6 +361,9 @@ func (s *Store) Submit(req core.SubmitRequest) (core.Job, error) {
 	if len(req.Input) > core.MaxInput {
 		return core.Job{}, ErrInvalid
 	}
+	if err := s.expire(); err != nil {
+		return core.Job{}, err
+	}
 	var out core.Job
 	err := s.transaction(func(tx *sql.Tx) error {
 		var digest, language string
@@ -348,30 +379,11 @@ func (s *Store) Submit(req core.SubmitRequest) (core.Job, error) {
 		}
 		owner := req.Node
 		if owner == "" {
-			count := map[string]int{}
-			rows, err := tx.Query("SELECT owner,COUNT(*) FROM jobs WHERE status='running' GROUP BY owner")
+			workers, err := s.workers(tx)
 			if err != nil {
 				return err
 			}
-			for rows.Next() {
-				var id string
-				var n int
-				if err = rows.Scan(&id, &n); err != nil {
-					rows.Close()
-					return err
-				}
-				count[id] = n
-			}
-			if err = rows.Err(); err != nil {
-				rows.Close()
-				return err
-			}
-			rows.Close()
-			for id := range s.nodes {
-				if s.eligible(id, language) && (owner == "" || count[id] < count[owner] || count[id] == count[owner] && id < owner) {
-					owner = id
-				}
-			}
+			owner = s.policy.Place(workers, language, time.Now())
 		}
 		if !s.eligible(owner, language) {
 			return fmt.Errorf("%w: no available worker", ErrConflict)
@@ -385,7 +397,13 @@ func (s *Store) Submit(req core.SubmitRequest) (core.Job, error) {
 			return err
 		}
 		out = core.Job{ID: hex.EncodeToString(id), Module: digest, Input: req.Input, InputDigest: blob, Owner: owner, Generation: 1, Status: core.Running}
-		return s.insertJob(tx, jobRecord{Job: out})
+		if err = s.insertJob(tx, jobRecord{Job: out}); err != nil {
+			return err
+		}
+		if req.Node == "" {
+			s.policy.Placed(owner)
+		}
+		return nil
 	})
 	return out, err
 }
@@ -458,6 +476,15 @@ func (s *Store) Commit(id string, req core.CommitRequest) (core.Job, error) {
 		}
 		if _, err = s.hydrate(tx, j); err != nil {
 			return err
+		}
+		if req.Error == "" {
+			var language string
+			if err = tx.QueryRow("SELECT language FROM modules WHERE digest=?", j.Module).Scan(&language); err != nil {
+				return err
+			}
+			if language != core.LanguageWasm && (!json.Valid(req.State) || req.Done && !json.Valid(req.Result)) {
+				return fmt.Errorf("%w: script checkpoint and result must be JSON", ErrInvalid)
+			}
 		}
 		if req.Error != "" {
 			j.Status = core.Failed

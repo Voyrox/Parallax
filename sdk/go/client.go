@@ -218,7 +218,11 @@ func (c *Client) Register(ctx context.Context, node string) error {
 }
 
 func (c *Client) RegisterLanguages(ctx context.Context, node string, languages []string) error {
-	_, err := c.request(ctx, "PUT", "/v1/nodes/"+url.PathEscape(node), core.Node{Languages: languages}, nil)
+	return c.RegisterResources(ctx, node, languages, nil)
+}
+
+func (c *Client) RegisterResources(ctx context.Context, node string, languages []string, resources *core.Resources) error {
+	_, err := c.request(ctx, "PUT", "/v1/nodes/"+url.PathEscape(node), core.Node{Languages: languages, Resources: resources}, nil)
 	return err
 }
 

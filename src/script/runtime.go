@@ -30,20 +30,25 @@ if (process.argv[3] === "prepare") {
 }
 `
 
-const pyRunner = `import contextlib,json,runpy,sys
+const pyRunner = `import contextlib,json,resource,runpy,sys
+limit=int(sys.argv[2])*1024*1024
+resource.setrlimit(resource.RLIMIT_AS,(limit,limit))
 request = json.load(sys.stdin)
 with contextlib.redirect_stdout(sys.stderr):
     module = runpy.run_path(sys.argv[1])
     step = module["step"]
     if not callable(step): raise TypeError("missing step function")
-    result = {"ready": True} if len(sys.argv) > 2 and sys.argv[2] == "prepare" else step(request["state"], request["input"])
+    result = {"ready": True} if len(sys.argv) > 3 and sys.argv[3] == "prepare" else step(request["state"], request["input"])
 json.dump(result,sys.stdout,allow_nan=False,separators=(",",":"))
 `
 
 type Runtime struct {
-	node       string
-	python     string
-	typeScript bool
+	node         string
+	python       string
+	typeScript   bool
+	nodeHeap     int
+	pythonMemory int
+	slots        chan struct{}
 }
 
 type response struct {
@@ -65,7 +70,15 @@ func (b *cappedBuffer) Write(p []byte) (int, error) {
 }
 
 func New(ctx context.Context) *Runtime {
-	r := &Runtime{}
+	r, _ := NewWithLimits(ctx, 128, 256)
+	return r
+}
+
+func NewWithLimits(ctx context.Context, nodeHeap, pythonMemory int) (*Runtime, error) {
+	if nodeHeap < 16 || nodeHeap > 4096 || pythonMemory < 16 || pythonMemory > 4096 {
+		return nil, errors.New("invalid native guest memory limits")
+	}
+	r := &Runtime{nodeHeap: nodeHeap, pythonMemory: pythonMemory, slots: make(chan struct{}, 1)}
 	if path, err := exec.LookPath("node"); err == nil {
 		r.node = path
 		probe, cancel := context.WithTimeout(ctx, 2*time.Second)
@@ -79,7 +92,7 @@ func New(ctx context.Context) *Runtime {
 	if path, err := exec.LookPath("python3"); err == nil {
 		r.python = path
 	}
-	return r
+	return r, nil
 }
 
 func (r *Runtime) Languages() []string {
@@ -108,6 +121,15 @@ func (r *Runtime) Prepare(ctx context.Context, a core.Assignment) error {
 func (r *Runtime) execute(ctx context.Context, a core.Assignment, prepare bool) (core.CommitRequest, error) {
 	j := a.Job
 	out := core.CommitRequest{Node: j.Owner, Generation: j.Generation, Sequence: j.Sequence}
+	select {
+	case r.slots <- struct{}{}:
+	case <-ctx.Done():
+		return out, ctx.Err()
+	}
+	defer func() { <-r.slots }()
+	if err := ctx.Err(); err != nil {
+		return out, err
+	}
 	language := core.Language(a.Module.Language)
 	if !core.Supports(r.Languages(), language) || language == core.LanguageWasm {
 		return out, errors.New("script language unavailable")
@@ -138,7 +160,7 @@ func (r *Runtime) execute(ctx context.Context, a core.Assignment, prepare bool) 
 	runner := "runner.mjs"
 	source := jsRunner
 	bin := r.node
-	args := []string{}
+	args := []string{"--max-old-space-size=" + strconv.Itoa(r.nodeHeap)}
 	switch language {
 	case core.LanguageTypeScript:
 		ext = ".mts"
@@ -158,6 +180,9 @@ func (r *Runtime) execute(ctx context.Context, a core.Assignment, prepare bool) 
 		return out, err
 	}
 	args = append(args, wrapper, guest)
+	if language == core.LanguagePython {
+		args = append(args, strconv.Itoa(r.pythonMemory))
+	}
 	if prepare {
 		args = append(args, "prepare")
 	}

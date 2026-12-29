@@ -44,7 +44,7 @@ function Help() {
             ['migration JOB_ID', 'Inspect durable migration state'],
             ['cancel-migration JOB_ID', 'Cancel an uncommitted migration'],
             ['nodes', 'List connected workers'],
-            ['coordinator [flags]', 'Start the Go control plane'],
+            ['coordinator [flags]', 'Start the control plane and optional scheduler'],
             ['worker [flags]', 'Connect a Go execution worker'],
             ['token [flags]', 'Issue a token on the coordinator host'],
             ['token list / revoke', 'Inspect or revoke credentials locally'],
@@ -58,7 +58,7 @@ function Help() {
 function Display({command, data}: {command: string; data: Result}) {
     if (Array.isArray(data)) return <Box flexDirection="column" gap={1}>
         <Text bold>{data.length} workers</Text>
-        {data.map(node => <Box key={String(node.id)} flexDirection="column"><Box gap={1}><Badge color="cyan">{String(node.id)}</Badge><Text>{(node.languages as string[] | undefined)?.join(' · ') || 'wasm'}</Text></Box><Text dimColor>Last seen: {String(node.last_seen)}</Text></Box>)}
+        {data.map(node => <Box key={String(node.id)} flexDirection="column"><Box gap={1}><Badge color="cyan">{String(node.id)}</Badge><Text>{(node.languages as string[] | undefined)?.join(' · ') || 'wasm'}</Text></Box><Text dimColor>Last seen: {String(node.last_seen)}</Text><Text>Jobs: {Number(node.running_jobs || 0)} assigned · {Number(node.reserved_jobs || 0)} reserved</Text>{node.resources ? <Text dimColor>CPU: {Number((node.resources as Record<string, unknown>).cpu_percent).toFixed(1)}% · Available RAM: {(Number((node.resources as Record<string, unknown>).memory_available) / 1048576).toFixed(0)} MiB · {(node.resources as Record<string, unknown>).scope as string}</Text> : <Text dimColor>Telemetry unavailable</Text>}</Box>)}
     </Box>;
     if (command === 'whoami' || command === 'login') return <Box flexDirection="column"><StatusMessage variant="success">Connected</StatusMessage><Text>Identity: {String(data.sub)} ({String(data.role)})</Text>{data.jti ? <Text dimColor>Credential: {String(data.jti)}</Text> : null}</Box>;
     if (command === 'deploy') return <Box flexDirection="column"><StatusMessage variant="success">Deployed {String(data.name)}</StatusMessage><Text dimColor>{String(data.language)} · {String(data.digest)}</Text></Box>;

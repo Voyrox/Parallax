@@ -9,10 +9,10 @@ A release requires evidence, not a status badge. The following gates track the r
 | Durable metadata and blobs | SQLite transactions, fsync, corrupt-blob checks, failed-write injection, legacy import, restart, offline GC, checksummed offline backup/restore | Crash/disk-full boundary tests; independent-host recovery drill |
 | Ownership and recovery | Fenced checkpoints, durable prepare/commit/activate, destination preparation, timeout/cancel and local handoff tests | Network partitions, abrupt process termination and full failure matrix |
 | Authentication | JWT identity, persistent credential revocation, private TLS renewal and external reload verified | Signing-key/CA rotation, operator scopes, quotas, security review |
-| Workload boundary | Explicitly trusted native guests; Wasm bounded execution | Define stable isolation/resource policy, validate guest limits and reject unsupported inputs |
+| Workload boundary | Documented ABI, malformed Wasm tests, LRU cache, configurable Wasm memory/step limits, native heap/address-space bounds | Explicit version negotiation, process-tree isolation, adversarial resource tests |
 | Deployment | Docker Compose and Kubernetes integration CI configured | Successful real deployment smoke tests, independent-host report, upgrade procedure |
-| Operations | CLI and SDK inspection, coordinator health/readiness and basic Prometheus gauges | Detailed telemetry, alerts, drain/recovery runbooks |
-| Performance | Correctness tests and Wasm microbenchmark | Reproducible migration latency and overhead measurements |
+| Operations | CLI and SDK inspection, CPU/memory heartbeats, coordinator health/readiness, structured scheduler decisions | Alerts, detailed Prometheus telemetry, drain/recovery runbooks |
+| Performance | Correctness tests, capacity-aware placement, automatic relocation with tested hysteresis/cooldown, Wasm microbenchmark | Reproducible scheduler effectiveness, migration latency and overhead measurements |
 
 ## Local verification
 
@@ -23,8 +23,10 @@ go build ./...
 npm ci --prefix cli
 npm test --prefix cli
 node --test sdk/typescript/client.test.mjs examples/cloudflare-worker/src/index.test.mjs
+go build -o ./parallax-runtime .
+python3 deploy/scheduler_smoke.py --runtime ./parallax-runtime
 ```
 
-Run the deployment workflow and the cross-host harness documented in the README. Save the output alongside environment details. Record limitations and regressions. Do not mark a gate passed based only on local simulation.
+The local scheduler smoke test requires host resource headroom; it is not a cross-host benchmark. Run the deployment workflow and the cross-host harness documented in the README. Save the output alongside environment details. Record limitations and regressions. Do not mark a gate passed based only on local simulation.
 
 No stable release is claimed until the mandatory gates have been exercised. See [plan.md](plan.md) for remaining engineering work.

@@ -57,6 +57,18 @@ func TestAuthenticatedWorkers(t *testing.T) {
 	_, err = parallax.NewClient(server.URL, parallax.WithToken("invalid")).Nodes(ctx)
 	status(err, http.StatusUnauthorized)
 	status(a.Register(ctx, "b"), http.StatusForbidden)
+	resources := &core.Resources{CPUPercent: 20, MemoryTotal: 100, MemoryAvailable: 60, Scope: "host"}
+	status(a.RegisterResources(ctx, "b", nil, resources), http.StatusForbidden)
+	bad := *resources
+	bad.CPUPercent = 101
+	status(a.RegisterResources(ctx, "a", nil, &bad), http.StatusBadRequest)
+	if err = a.RegisterResources(ctx, "a", nil, resources); err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err := admin.Nodes(ctx)
+	if err != nil || len(snapshot) != 1 || snapshot[0].Resources == nil || snapshot[0].ResourceAt == nil || snapshot[0].Resources.CPUPercent != 20 {
+		t.Fatalf("telemetry: %+v %v", snapshot, err)
+	}
 	status(admin.Register(ctx, "a"), http.StatusForbidden)
 	if err = a.Register(ctx, "a"); err != nil {
 		t.Fatal(err)

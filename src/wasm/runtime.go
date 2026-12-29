@@ -1,6 +1,7 @@
 package wasm
 
 import (
+	"container/list"
 	"context"
 	"errors"
 	"fmt"
@@ -12,67 +13,101 @@ import (
 	"github.com/tetratelabs/wazero/api"
 )
 
+type cacheEntry struct {
+	digest string
+	code   wazero.CompiledModule
+}
+
 type Runtime struct {
 	runtime wazero.Runtime
 	mu      sync.Mutex
-	modules map[string]wazero.CompiledModule
+	modules map[string]*list.Element
+	order   *list.List
+	limit   int
+	slots   chan struct{}
 }
 
 func New(ctx context.Context) *Runtime {
-	cfg := wazero.NewRuntimeConfig().WithMemoryLimitPages(256).WithCloseOnContextDone(true)
-	return &Runtime{runtime: wazero.NewRuntimeWithConfig(ctx, cfg), modules: map[string]wazero.CompiledModule{}}
+	r, _ := NewWithLimits(ctx, 256, 64)
+	return r
 }
 
-func (r *Runtime) Close(ctx context.Context) error { return r.runtime.Close(ctx) }
+func NewWithLimits(ctx context.Context, pages uint32, cache int) (*Runtime, error) {
+	if pages < 1 || pages > 4096 || cache < 1 || cache > 256 {
+		return nil, errors.New("invalid Wasm resource limits")
+	}
+	cfg := wazero.NewRuntimeConfig().WithMemoryLimitPages(pages).WithCloseOnContextDone(true)
+	return &Runtime{runtime: wazero.NewRuntimeWithConfig(ctx, cfg), modules: map[string]*list.Element{}, order: list.New(), limit: cache, slots: make(chan struct{}, 1)}, nil
+}
 
-func (r *Runtime) compile(ctx context.Context, m core.Module) (wazero.CompiledModule, error) {
-	if len(m.Code) == 0 || len(m.Code) > core.MaxModule || core.Digest(m.Code) != m.Digest {
-		return nil, errors.New("invalid module digest or size")
+func (r *Runtime) Close(ctx context.Context) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.modules = map[string]*list.Element{}
+	r.order.Init()
+	return r.runtime.Close(ctx)
+}
+
+func (r *Runtime) instantiate(ctx context.Context, m core.Module) (api.Module, error) {
+	if core.Language(m.Language) != core.LanguageWasm || len(m.Code) == 0 || len(m.Code) > core.MaxModule || core.Digest(m.Code) != m.Digest {
+		return nil, errors.New("invalid module digest, language or size")
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if c, ok := r.modules[m.Digest]; ok {
-		return c, nil
-	}
-	c, err := r.runtime.CompileModule(ctx, m.Code)
-	if err != nil {
+	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if len(c.ImportedFunctions()) != 0 || len(c.ImportedMemories()) != 0 {
-		c.Close(ctx)
-		return nil, errors.New("guest imports are not supported")
+	var c wazero.CompiledModule
+	if elem, ok := r.modules[m.Digest]; ok {
+		r.order.MoveToFront(elem)
+		c = elem.Value.(cacheEntry).code
+	} else {
+		compiled, err := r.runtime.CompileModule(ctx, m.Code)
+		if err != nil {
+			return nil, err
+		}
+		if err = validate(compiled); err != nil {
+			compiled.Close(context.Background())
+			return nil, err
+		}
+		if len(r.modules) >= r.limit {
+			oldest := r.order.Back()
+			entry := oldest.Value.(cacheEntry)
+			if err = entry.code.Close(context.Background()); err != nil {
+				compiled.Close(context.Background())
+				return nil, err
+			}
+			delete(r.modules, entry.digest)
+			r.order.Remove(oldest)
+		}
+		c = compiled
+		r.modules[m.Digest] = r.order.PushFront(cacheEntry{digest: m.Digest, code: c})
 	}
-	if len(r.modules) >= 64 {
-		c.Close(ctx)
-		return nil, errors.New("compiled module cache full")
-	}
-	r.modules[m.Digest] = c
-	return c, nil
+	return r.runtime.InstantiateModule(ctx, c, wazero.NewModuleConfig().WithName("").WithStartFunctions())
 }
 
-func validate(m api.Module) error {
+func validate(m wazero.CompiledModule) error {
+	if len(m.ImportedFunctions()) != 0 || len(m.ImportedMemories()) != 0 {
+		return errors.New("guest imports are not supported")
+	}
 	i32 := api.ValueTypeI32
 	pair := []api.ValueType{i32, i32}
 	one := []api.ValueType{i32}
-	type signature struct {
-		params  []api.ValueType
-		results []api.ValueType
-	}
+	type signature struct{ params, results []api.ValueType }
 	exports := map[string]signature{
-		"alloc": {one, one}, "dealloc": {pair, nil}, "init": {pair, one},
-		"step": {nil, one}, "state_size": {nil, one}, "save": {pair, one},
-		"restore": {pair, one}, "result_size": {nil, one}, "result": {pair, one},
+		"alloc": {one, one}, "dealloc": {pair, nil}, "init": {pair, one}, "step": {nil, one}, "state_size": {nil, one}, "save": {pair, one}, "restore": {pair, one}, "result_size": {nil, one}, "result": {pair, one},
 	}
+	functions := m.ExportedFunctions()
 	for name, expected := range exports {
-		f := m.ExportedFunction(name)
+		f := functions[name]
 		if f == nil {
 			return fmt.Errorf("missing export %s", name)
 		}
-		if !slices.Equal(f.Definition().ParamTypes(), expected.params) || !slices.Equal(f.Definition().ResultTypes(), expected.results) {
+		if !slices.Equal(f.ParamTypes(), expected.params) || !slices.Equal(f.ResultTypes(), expected.results) {
 			return fmt.Errorf("invalid export signature: %s", name)
 		}
 	}
-	if m.ExportedMemory("memory") == nil {
+	if m.ExportedMemories()["memory"] == nil {
 		return errors.New("missing exported memory")
 	}
 	return nil
@@ -142,6 +177,9 @@ func receive(ctx context.Context, m api.Module, sizeName, name string, limit uin
 	if err != nil {
 		return nil, err
 	}
+	if _, ok := m.Memory().Read(ptr, size); !ok {
+		return nil, errors.New("guest buffer out of bounds")
+	}
 	n, err := call(ctx, m, name, uint64(ptr), uint64(size))
 	if err != nil {
 		return nil, err
@@ -165,20 +203,14 @@ func (r *Runtime) restore(ctx context.Context, a core.Assignment) (api.Module, e
 	if a.Module.Digest != j.Module && j.Module != "" {
 		return nil, errors.New("module assignment mismatch")
 	}
-	if core.Digest(j.Input) != j.InputDigest || j.Sequence > 0 && core.Digest(j.State) != j.StateDigest {
+	if len(j.Input) > core.MaxInput || len(j.State) > core.MaxState || core.Digest(j.Input) != j.InputDigest || j.Sequence > 0 && core.Digest(j.State) != j.StateDigest {
 		return nil, errors.New("invalid job state")
 	}
-	c, err := r.compile(ctx, a.Module)
+	m, err := r.instantiate(ctx, a.Module)
 	if err != nil {
 		return nil, err
 	}
-	m, err := r.runtime.InstantiateModule(ctx, c, wazero.NewModuleConfig().WithName("").WithStartFunctions())
-	if err != nil {
-		return nil, err
-	}
-	if err = validate(m); err == nil {
-		err = send(ctx, m, "init", j.Input)
-	}
+	err = send(ctx, m, "init", j.Input)
 	if err == nil && j.Sequence > 0 {
 		err = send(ctx, m, "restore", j.State)
 	}
@@ -189,7 +221,21 @@ func (r *Runtime) restore(ctx context.Context, a core.Assignment) (api.Module, e
 	return m, nil
 }
 
+func (r *Runtime) acquire(ctx context.Context) error {
+	select {
+	case r.slots <- struct{}{}:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
 func (r *Runtime) Prepare(ctx context.Context, a core.Assignment) error {
+	if err := r.acquire(ctx); err != nil {
+		return err
+	}
+	defer func() { <-r.slots }()
+
 	m, err := r.restore(ctx, a)
 	if err != nil {
 		return err
@@ -200,6 +246,10 @@ func (r *Runtime) Prepare(ctx context.Context, a core.Assignment) error {
 func (r *Runtime) Step(ctx context.Context, a core.Assignment) (core.CommitRequest, error) {
 	j := a.Job
 	out := core.CommitRequest{Node: j.Owner, Generation: j.Generation, Sequence: j.Sequence}
+	if err := r.acquire(ctx); err != nil {
+		return out, err
+	}
+	defer func() { <-r.slots }()
 	m, err := r.restore(ctx, a)
 	if err != nil {
 		return out, err

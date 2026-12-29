@@ -316,7 +316,7 @@ sh deploy/kubernetes/up.sh
 
 For another cluster, publish your own image to an authorized registry and set PARALLAX_IMAGE to its accessible image reference before running the script. Kubernetes needs a default storage class or a provisioned matching persistent volume.
 
-The installer creates a namespace, persistent volume claim, single coordinator, ClusterIP service, local TLS certificate, per-worker Secrets and two one-replica worker Deployments. Workers use separate identities rather than sharing one token or scaling replicas with the same node ID. Recreate strategy avoids ordinary rolling-update overlap. This is a Kubernetes deployment, not yet an operator or automatic scheduler.
+The installer creates a namespace, persistent volume claim, single coordinator, ClusterIP service, local TLS certificate, per-worker Secrets and two one-replica worker Deployments. Workers use separate identities rather than sharing one token or scaling replicas with the same node ID. Recreate strategy avoids ordinary rolling-update overlap. This is a Kubernetes deployment, not yet a Kubernetes operator. Parallax scheduling is configured on the coordinator; the deployment defaults to manual migration.
 
 Set PARALLAX_NAMESPACE to select a different namespace; PARALLAX_NATIVE_GUESTS=1 explicitly enables native guests. Use a separate terminal for port-forwarding:
 
@@ -401,6 +401,57 @@ parallax cancel-migration JOB_ID
 
 Migration records survive coordinator restart. The optional request ID makes retries idempotent per job; the request endpoint returns the current job, and the status endpoint returns the latest migration record. Statuses are `requested`, `preparing`, `committed`, `activated`, `completed`, `aborted` and `recovery_required`. The source has up to 30 seconds to checkpoint and the destination a further 30 seconds to prepare. Expiry is processed as requests arrive. Cancellation is allowed only before commit. External effects are not guaranteed exactly once.
 
+## Automatic scheduling
+
+Parallax can place workloads based on available resources and relocate checkpointed jobs as worker pressure changes. Manual migration remains the default; opt in to automatic relocation when starting the coordinator:
+
+```sh
+parallax coordinator --data data --placement capacity --auto-migrate
+parallax nodes
+```
+
+The placement policies are:
+
+| Policy | Behaviour |
+| --- | --- |
+| `least-jobs` (default) | Fewest assigned and reserved jobs, deterministic ID tie-break |
+| `round-robin` | Rotate among live, language-compatible workers |
+| `capacity` | Select a fresh, compatible worker with CPU and memory headroom; fall back to least-jobs when no compatible telemetry is fresh |
+
+Workers sample Linux CPU utilization and available memory from procfs and visible cgroup v2 CPU quotas/memory limits where present. The coordinator timestamps samples at receipt and counts assigned jobs and pending migration reservations from SQLite. Missing telemetry never triggers automatic migration. If compatible fresh telemetry exists but all measured workers are saturated, capacity placement rejects the request rather than silently placing it on an unmeasured worker. Explicit node submissions still override placement and may be relocated by an enabled scheduler.
+
+The scheduler estimates relative load, not remaining completion time:
+
+```text
+score = assigned + reserved + 2 × CPU_fraction + memory_used_fraction
+improvement = source_score - max(source_score - 1, target_score + 1)
+              - 0.25 × checkpoint_bytes / 1 MiB
+```
+
+It requires three distinct overload observations (CPU ≥ 80%, available RAM ≤ 20%, or at least two assigned jobs), fresh samples on both workers, compatible target runtime, target CPU ≤ 65% and available RAM ≥ 25%, and improvement ≥ 0.75. Automatic migration uses the same durable prepare/commit/activate protocol as manual migration.
+
+| Coordinator flag | Default |
+| --- | --- |
+| `--placement` | least-jobs |
+| `--auto-migrate` | false |
+| `--scheduler-interval` | 2s |
+| `--migration-dwell` | 10s since first retained checkpoint |
+| `--migration-cooldown` | 60s since latest migration update |
+| `--migration-samples` | 3 |
+| `--migration-budget` | 1 total active migration |
+| `--migration-margin` | 0.75 |
+
+Telemetry older than eight seconds is ignored for autonomous decisions. Successful scheduling resets the source's overload observation counter. Automatic requests have an auto-prefixed durable request ID and a structured scheduler log with the estimated score improvement. The per-job cooldown survives coordinator restart; observations and round-robin position do not. A committed handoff waiting for recovery consumes the migration budget until resolved. The current policy is a conservative heuristic, not a validated execution-time prediction; it does not yet model transfer bandwidth, per-guest memory demand, CPU affinity or dependency compatibility.
+
+Run the local authenticated scheduler smoke test on a Linux host with CPU and memory headroom:
+
+```sh
+go build -o ./parallax-runtime .
+python3 deploy/scheduler_smoke.py --runtime ./parallax-runtime
+```
+
+In a local run, three jobs initially assigned to worker A completed 600 total checkpoints; two jobs automatically migrated to worker B, with correct final results and completed durable handoffs. Both workers were separate processes on one host. This verifies automatic relocation and correctness, not a cross-host performance improvement.
+
 ## CLI reference
 
 | Command | Purpose |
@@ -427,7 +478,7 @@ Migration records survive coordinator restart. The optional request ID makes ret
 | `recover JOB_ID TARGET_NODE` | Transfer a job after its worker heartbeat expires |
 | `nodes` | List registered worker nodes |
 
-Workers accept `--url`, `--interval` and `--step-timeout` and `--allow-native-guest`. Set `PARALLAX_URL` and `PARALLAX_TOKEN` to override saved credentials for automation. The CLI saves one profile per configuration directory. Recovery is available after the current owner's 30-second heartbeat window expires.
+Workers accept `--url`, `--interval`, `--step-timeout` and `--allow-native-guest`. Runtime limits include `--wasm-memory-pages`, `--wasm-cache`, `--node-heap-mb` and `--python-memory-mb`. See [guest ABI](guest/ABI.md) for exact limits and semantics. Set `PARALLAX_URL` and `PARALLAX_TOKEN` to override saved credentials for automation. The CLI saves one profile per configuration directory. Recovery is available after the current owner's 30-second heartbeat window expires.
 
 ## Connect servers across regions
 
@@ -496,7 +547,7 @@ The Wasm guest ABI is intentionally explicit. A module must export its memory, a
 | `restore` | Restore that state in a fresh instance |
 | `result_size`, `result` | Export the final result |
 
-The memory buffer ABI uses i32 pointers and lengths. Init and restore return 0 on success. The full example in [batch.wat](examples/batch/batch.wat) exports the required allocator and deallocator.
+The memory buffer ABI uses i32 pointers and lengths. Init and restore return 0 on success. The full example in [batch.wat](examples/batch/batch.wat) exports the required allocator and deallocator. See [guest/ABI.md](guest/ABI.md) for export signatures, validation, buffer ownership, native runtime contracts and configurable resource limits.
 
 ```sh
 wat2wasm examples/batch/batch.wat -o examples/batch/batch.wasm
@@ -628,13 +679,13 @@ All five workloads completed with the expected sum after a handoff between two l
 ### Remaining work
 
 - Broader failure injection across migration transitions, worker draining and crash/disk-full boundaries.
-- Automatic capacity-aware scheduling and fault-injection testing.
+- Measure scheduler effectiveness and migration costs under varied workloads and network conditions; expand fault injection.
 - Independently hosted validation runs, automatic JWT renewal, signing-key and CA rotation, and publicly trusted certificate provisioning.
 - Native interpreter sandboxing and dependency packaging.
 
 Docker Compose and Kubernetes manifests include authenticated migration smoke tests in CI; the Cloudflare gateway can be bundled with Wrangler. These integrations are not proof of production cluster operation.
 
-The current single coordinator is authoritative and persists transactional metadata in SQLite with immutable content-addressed blobs. The runtime does not yet support arbitrary process snapshots, automatic relocation, or untrusted native guests. See [plan.md](plan.md) for the full roadmap.
+The current single coordinator is authoritative and persists transactional metadata in SQLite with immutable content-addressed blobs. The runtime does not yet support arbitrary process snapshots, completion-time prediction, or untrusted native guests. See [plan.md](plan.md) for the full roadmap.
 
 ## Development
 

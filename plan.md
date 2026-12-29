@@ -23,34 +23,24 @@ The durable prepare/commit/activate protocol is implemented. Remaining work focu
 
 ## 3. Guest ABI and execution resilience
 
-- [ ] Publish `guest/ABI.md` describing exact exports, status codes, pointer/length types, memory ownership, error semantics, version compatibility and determinism requirements.
 - [ ] Add a reusable compiled-Wasm guest SDK or shim for a high-level language and realistic examples with state beyond a counter and accumulator.
 - [ ] Version the script JSON checkpoint contract and validate guest runtime compatibility across nodes (interpreter and dependency versions).
 - [ ] Define dependency packaging, deterministic execution constraints and optional warm interpreter reuse for script guests.
-- [ ] Expand malformed-module tests: missing or incorrectly typed exports, invalid pointers, oversized checkpoint/result buffers, invalid status and non-cooperative execution timeouts.
-- [ ] Implement a bounded compiled-module cache eviction policy and test recovery after reaching its capacity.
-- [ ] Add global and per-worker concurrency limits and process-level CPU/memory isolation as defence in depth.
+- [ ] Enforce aggregate cross-worker admission limits and OS-level process-tree CPU, memory, filesystem and network isolation. Per-runtime concurrency, step deadlines, Wasm memory/cache bounds, Node heap and Python address-space limits are implemented.
 - [ ] Investigate optional warm instance reuse between checkpoints without weakening the ability to restore on a different node.
 
 **Acceptance:** incompatible or malicious guest inputs fail safely, capacity exhaustion is bounded, and supported SDK guests preserve equivalent results across checkpoints.
 
 ## 4. Resource-aware scheduling
 
-Create `src/scheduler/` and use the hardened migration protocol rather than bypassing it. Initial placement currently uses assigned-job counts; capacity-aware decisions and autonomous migration remain unfinished.
+The coordinator supports least-jobs, round-robin and resource-aware placement, opt-in automatic relocation, timestamped CPU/memory telemetry, reservation accounting, overload hysteresis, dwell time, durable job cooldown and a bounded migration budget.
 
-- [ ] Extend heartbeats with worker CPU/memory availability, active and queued work, resource limits and telemetry timestamp.
 - [ ] Record per-job progress rate, checkpoint duration/size, transfer bandwidth, restoration latency and estimated remaining work.
-- [ ] Implement configurable round-robin and capacity-aware placement policies as comparison baselines.
-- [ ] Estimate whether a migration is beneficial:
+- [ ] Estimate whether a migration is beneficial using expected source completion time minus expected destination completion time minus migration cost, rather than the current load-score heuristic.
+- [ ] Add per-guest capacity requirements, CPU affinity and runtime compatibility fingerprints; extend telemetry to restrictive CPU sets and cgroup v1.
+- [ ] Exercise the policy under load, network latency, packet loss and changing availability. Verify that jobs do not repeatedly migrate between workers and compare against manual and round-robin baselines.
 
-  `benefit = expected source completion time - expected destination completion time - migration cost`
-
-  Require positive benefit above a configured margin; defer decisions when telemetry is stale or unreliable.
-- [ ] Implement cooldowns, hysteresis, minimum dwell time, consecutive overload samples, capacity reservations and a migration budget.
-- [ ] Add autonomous scheduling and trigger migrations through the same authoritative API/state machine as manual requests.
-- [ ] Exercise the policy under load, network latency, packet loss and changing availability. Verify that jobs do not repeatedly migrate between workers.
-
-**Acceptance:** automatic relocation is demonstrably beneficial in a reproducible workload and remains stable when capacities fluctuate.
+**Acceptance:** automatic relocation is demonstrably beneficial in reproducible workloads and remains stable when capacities fluctuate.
 
 ## 5. Observability and developer experience
 
@@ -115,7 +105,7 @@ The existing integration benchmark measures a Wasm step. Measure interpreter sta
 - [ ] Add a Kubernetes operator or controller for distinct worker identities, safe draining, scaling and recovery.
 - [ ] Add scoped edge client credentials and rate limits for the Cloudflare Worker gateway; validate against a deployed edge instance.
 - [ ] Exercise the documented backup and restore on a separate host; add versioned upgrade tests and a reproducible release workflow.
-- [ ] Publish a release-gate checklist covering guest compatibility, fault recovery, security limitations, migration correctness and benchmark reproducibility.
+- [ ] Collect the evidence required by [RELEASE.md](RELEASE.md) and validate a versioned release.
 
 ## Deferred research
 
@@ -126,8 +116,8 @@ Preserve cooperative safe-point semantics and fenced commits until the broader c
 ## Implementation order
 
 1. Storage fault injection and worker draining.
-2. ABI resilience and fault injection.
-3. Telemetry and resource-aware automatic scheduling.
+2. Guest compatibility, isolation and fault injection.
+3. Scheduler performance evaluation and transfer-cost estimation.
 4. Token lifecycle, guest isolation and operational hardening before publicly exposed deployment.
 5. Cross-host validation, benchmark evaluation and release packaging.
 
