@@ -1,40 +1,304 @@
-# Parallax
+<div align="center">
 
-A distributed WebAssembly runtime for checkpointable workloads that can move between machines without restarting completed work.
+# PARALLAX
 
-Parallax executes bounded Wasm steps using Go and wazero. A coordinator persists each checkpoint, tracks ownership, and can transfer a job to another worker at its next safe point. Developers submit jobs via HTTP or the Go SDK; workers handle execution and operators can request migration without restarting the computation.
+**Move the workload. Keep the progress.**
 
-**Status:** working experimental MVP for trusted Linux infrastructure. Cooperative checkpoint migration has been validated using a coordinator and two separate worker processes. Full infrastructure automation and production hardening remain in development.
+A self-hosted, distributed WebAssembly runtime for checkpointable computation.
 
-## Features
+[![Go](https://img.shields.io/badge/Go-1.24+-00ADD8?style=flat-square&logo=go&logoColor=white)](https://go.dev/)
+[![WebAssembly](https://img.shields.io/badge/WebAssembly-wazero-654FF0?style=flat-square&logo=webassembly&logoColor=white)](https://wazero.io/)
+[![Platform](https://img.shields.io/badge/Platform-Linux-222222?style=flat-square&logo=linux&logoColor=white)](https://www.kernel.org/)
+[![Status](https://img.shields.io/badge/Status-Experimental-FF9E44?style=flat-square)](#current-status)
 
-- Real WebAssembly execution through wazero, with memory limits, step timeouts and guest ABI validation.
-- CLI, HTTP control plane and Go client SDK.
-- Named worker nodes, heartbeat registration and least-assigned-job initial placement.
-- Durable checkpoints, module and input digests, and restart recovery.
-- Manual migration at the next committed safe point, with ownership generations and sequence-based fencing.
-- Explicit recovery of a worker whose heartbeat expires.
-- Integration tests, race detection, CI and a reproducible example Wasm module.
+[Quick start](#quick-start) · [Go SDK](#use-parallax-from-go) · [Architecture](#how-it-works) · [Roadmap](plan.md)
 
-## Architecture
+</div>
+
+---
+
+Parallax runs checkpoint-aware WebAssembly functions across a pool of worker nodes. Instead of binding a computation to one machine, it persists completed steps and allows an operator to move the remaining work to another node.
+
+```go
+client := parallax.NewClient("http://127.0.0.1:8080")
+
+job, err := client.Submit(ctx, parallax.SubmitRequest{
+    Module: "batch",
+    Input:  binary.LittleEndian.AppendUint32(nil, 10000),
+    Node:   "node-a",
+})
+if err != nil {
+    return err
+}
+
+_, err = client.Migrate(ctx, job.ID, "node-b")
+if err != nil {
+    return err
+}
+```
+
+The caller submits a job and can request a handoff without implementing its own checkpoint transport or ownership protocol. Migration takes effect at the next accepted checkpoint; it is not an instantaneous or transparent process snapshot.
+
+> [!IMPORTANT]
+> Parallax is an experimental runtime for trusted Linux infrastructure. It supports cooperative safe-point migration today. Automatic migration, remote authentication and production-grade isolation are not implemented.
+
+## Quick start
+
+### 1. Build Parallax
+
+Requires Go 1.24 or later on Linux.
+
+```sh
+git clone https://github.com/Voyrox/Parallax.git
+cd Parallax
+go build -o parallax .
+```
+
+### 2. Start a coordinator and two workers
+
+Open three terminals in the project directory:
+
+**Coordinator**
+
+```sh
+./parallax coordinator --data data
+```
+
+**Worker A**
+
+```sh
+./parallax worker --id node-a
+```
+
+**Worker B**
+
+```sh
+./parallax worker --id node-b
+```
+
+### 3. Deploy and run a WebAssembly function
+
+The included [batch guest](examples/batch/batch.wat) calculates the sum of the integers from 1 to N, yielding every 100 items and serialising its cursor and accumulator.
+
+```sh
+python3 -c 'import struct; open("input.bin","wb").write(struct.pack("<I",10000))'
+
+./parallax deploy batch examples/batch/batch.wasm
+./parallax run batch input.bin node-a
+```
+
+The second command returns a JSON job record. Copy its id.
+
+### 4. Migrate the job
+
+While it is running, request a transfer to the second worker and inspect its state:
+
+```sh
+./parallax migrate JOB_ID node-b
+./parallax inspect JOB_ID
+```
+
+Replace JOB_ID with the id from the submission response. Once a checkpoint has been accepted, the owner changes to node-b and the generation increases. The migration request itself is asynchronous; poll the job until the owner changes.
+
+The example finishes with a result of **50,005,000**. The JSON API serialises binary state and results as base64; the Go SDK returns decoded bytes.
+
+## Use Parallax from Go
+
+You do not need to run your entire application inside Parallax. Import the [Go SDK](sdk/go/) and submit suitable computation from an existing API server, CLI or backend.
+
+The following is a complete example. Save it as `/tmp/parallax-example.go` and run it from the repository root after starting the coordinator and both workers.
+
+```go
+package main
+
+import (
+    "context"
+    "encoding/binary"
+    "fmt"
+    "log"
+    "os"
+    "time"
+
+    parallax "github.com/Voyrox/Parallax/sdk/go"
+)
+
+func main() {
+    ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+    defer cancel()
+
+    client := parallax.NewClient("http://127.0.0.1:8080")
+
+    module, err := os.ReadFile("examples/batch/batch.wasm")
+    if err != nil {
+        log.Fatal(err)
+    }
+
+    if _, err := client.Deploy(ctx, "batch", module); err != nil {
+        log.Fatal(err)
+    }
+
+    input := binary.LittleEndian.AppendUint32(nil, 10000)
+
+    job, err := client.Submit(ctx, parallax.SubmitRequest{
+        Module: "batch",
+        Input:  input,
+        Node:   "node-a",
+    })
+    if err != nil {
+        log.Fatal(err)
+    }
+
+    ticker := time.NewTicker(200 * time.Millisecond)
+    defer ticker.Stop()
+
+    requested := false
+    for {
+        job, err = client.Job(ctx, job.ID)
+        if err != nil {
+            log.Fatal(err)
+        }
+
+        switch job.Status {
+        case "completed":
+            if len(job.Result) != 8 {
+                log.Fatal("invalid batch result")
+            }
+            fmt.Println("owner:", job.Owner)
+            fmt.Println("generation:", job.Generation)
+            fmt.Println("result:", binary.LittleEndian.Uint64(job.Result))
+            return
+        case "failed":
+            log.Fatal(job.Error)
+        }
+
+        if !requested && job.Sequence > 0 {
+            if _, err := client.Migrate(ctx, job.ID, "node-b"); err != nil {
+                log.Fatal(err)
+            }
+            requested = true
+        }
+
+        select {
+        case <-ctx.Done():
+            log.Fatal(ctx.Err())
+        case <-ticker.C:
+        }
+    }
+}
+```
+
+```sh
+go run /tmp/parallax-example.go
+```
+
+Expected output with the default worker timing and a successful handoff:
+
+```text
+owner: node-b
+generation: 2
+result: 50005000
+```
+
+## How it works
 
 ```mermaid
 flowchart LR
-    Client[CLI / Go SDK] --> C[Coordinator]
-    C --> DB[(Durable state)]
-    A[Worker A / wazero] --> C
-    B[Worker B / wazero] --> C
+    App["Application / CLI"] -->|"Submit job"| C["Coordinator"]
+    C <--> S[("Durable checkpoints")]
+    C <-->|"Assign / commit"| A["Node A · wazero"]
+    C <-->|"Restore / commit"| B["Node B · wazero"]
+    A -. "Ownership handoff via coordinator" .-> B
 ```
 
-Each worker retrieves its assignment, runs one bounded step in a sandboxed module, exports guest state and submits it with the expected job generation and sequence. A manual migration request marks the destination. The next accepted step commits the checkpoint and changes the owner atomically; the previous generation cannot commit again. The destination restores from the durable checkpoint on its next poll.
+A compatible guest executes one bounded step at a time. At the end of each step it exports a portable state blob. The coordinator accepts the state only if the worker still owns the current job generation and expected checkpoint sequence.
 
-## Verified migration
+```mermaid
+sequenceDiagram
+    participant A as Node A
+    participant C as Coordinator
+    participant B as Node B
+    A->>C: Commit checkpoint N, generation 1
+    C->>C: Request migration to B
+    A->>C: Commit checkpoint N+1, generation 1
+    C->>C: Persist checkpoint and transfer owner (generation 2)
+    B->>C: Request assignment
+    C-->>B: Module, input, checkpoint N+1
+    B->>B: Restore state and execute next step
+    B->>C: Commit checkpoint N+2, generation 2
+```
 
-A batch Wasm workload was migrated between two separate worker processes in a local end-to-end demonstration. The destination resumed from the committed checkpoint rather than restarting the computation.
+Any subsequent attempt to commit with the old generation is rejected. The destination restores a fresh Wasm instance from the last durable state. That allows the computation to continue without replaying already committed steps.
 
-| Observation | Result |
+## Capabilities
+
+| Capability | Current status |
 | --- | --- |
-| Input | 20,000 integers |
+| Sandbox-compatible WebAssembly execution | Implemented |
+| HTTP API, CLI and Go SDK | Implemented |
+| Worker registration and initial placement | Implemented |
+| Checkpoint save, restore and persistence | Implemented |
+| Manual cooperative migration | Implemented |
+| Generation fencing and stale commit rejection | Implemented |
+| Explicit recovery after worker expiry | Implemented |
+| SQLite and durable migration records | Planned |
+| Autonomous capacity-aware migration | Planned |
+| Authenticated multi-host deployment | Planned |
+
+## CLI reference
+
+| Command | Purpose |
+| --- | --- |
+| `coordinator --data data` | Start the control plane |
+| `worker --id NODE` | Register and execute assigned jobs |
+| `deploy NAME FILE.wasm` | Upload a module and register a name |
+| `run MODULE INPUT_FILE [NODE]` | Submit a job |
+| `inspect JOB_ID` | View status, ownership, checkpoints and result |
+| `migrate JOB_ID TARGET_NODE` | Request a safe-point migration |
+| `recover JOB_ID TARGET_NODE` | Transfer a job after its worker heartbeat expires |
+| `nodes` | List registered worker nodes |
+
+Workers accept `--url`, `--interval` and `--step-timeout`. Set `PARALLAX_URL` for client commands. Recovery is available after the current owner's 30-second heartbeat window expires.
+
+## HTTP API
+
+All public client operations are also available over HTTP:
+
+| Method | Endpoint |
+| --- | --- |
+| POST | `/v1/modules` |
+| POST | `/v1/jobs` |
+| GET | `/v1/jobs/{id}` |
+| POST | `/v1/jobs/{id}/migrations` |
+| POST | `/v1/jobs/{id}/recover` |
+| GET | `/v1/nodes` |
+| GET | `/healthz` |
+
+## Write a guest
+
+The guest ABI is intentionally explicit. A module must export its memory, allocator functions and the following execution functions.
+
+| Export | Purpose |
+| --- | --- |
+| `init` | Initialise from immutable input bytes |
+| `step` | Perform bounded work (0 = yield, 1 = complete) |
+| `state_size`, `save` | Export portable logical state |
+| `restore` | Restore that state in a fresh instance |
+| `result_size`, `result` | Export the final result |
+
+The memory buffer ABI uses i32 pointers and lengths. Init and restore return 0 on success. The full example in [batch.wat](examples/batch/batch.wat) exports the required allocator and deallocator.
+
+```sh
+wat2wasm examples/batch/batch.wat -o examples/batch/batch.wasm
+```
+
+Guest input must be immutable, and all required mutable state must be serialisable. Host imports, native sockets, external subprocesses and arbitrary third-party effects are not supported by the current ABI.
+
+## Current status
+
+The MVP was validated with one coordinator and two separate local worker processes. A running batch of 20,000 integers moved between nodes and completed with the correct result.
+
+| Observation | Value |
+| --- | ---: |
 | Source checkpoint observed before request | 3 |
 | Destination checkpoint observed after handoff | 6 |
 | Final ownership generation | 2 |
@@ -42,76 +306,9 @@ A batch Wasm workload was migrated between two separate worker processes in a lo
 | Expected result | 200,010,000 |
 | Actual result | 200,010,000 |
 
-This verifies checkpoint continuity and result correctness for the example workload. It is not a throughput benchmark or proof of transparent migration on arbitrary workloads. Distributed deployment across separate physical hosts is still to be validated.
+This is a correctness demonstration, not a throughput claim or proof of migration between separate physical hosts.
 
-## Quick start
-
-Requires Go 1.24+ on Linux.
-
-```sh
-go build -o parallax .
-./parallax coordinator --data data
-```
-
-In two other terminals:
-
-```sh
-./parallax worker --id node-a
-./parallax worker --id node-b
-```
-
-Deploy the provided deterministic guest. It adds the integers 1 through N in steps of 100, saving its cursor and sum. The input is a four-byte unsigned little-endian integer, and result is an eight-byte unsigned little-endian sum.
-
-```sh
-python3 -c 'import struct; open("input.bin","wb").write(struct.pack("<I",10000))'
-./parallax deploy batch examples/batch/batch.wasm
-./parallax run batch input.bin node-a
-./parallax inspect JOB_ID
-./parallax migrate JOB_ID node-b
-./parallax inspect JOB_ID
-```
-
-Replace JOB_ID with the ID from the run output. Watch owner, generation and sequence in JSON. A successful migration request is pending until the next checkpoint. The 10,000-item example should produce 50,005,000; state and result buffers in the JSON API are base64 encoded. If the source becomes unavailable, an operator can recover the job from its most recently committed checkpoint after the 30-second heartbeat window:
-
-```sh
-./parallax recover JOB_ID node-b
-```
-
-Use `PARALLAX_URL` to point client commands at another coordinator. Workers also accept `--url`. Default binding is loopback; a non-loopback bind requires the explicit `--allow-insecure-remote` flag. Do not expose this unauthenticated MVP on the Internet.
-
-## Application integration
-
-A backend can submit a job after deploying a compatible module. Import the SDK as `parallax "github.com/Voyrox/Parallax/sdk/go"`:
-
-```go
-client := parallax.NewClient("http://127.0.0.1:8080")
-job, err := client.Submit(ctx, parallax.SubmitRequest{
-    Module: "batch",
-    Input:  input,
-})
-if err != nil {
-    return err
-}
-_, err = client.Migrate(ctx, job.ID, "node-b")
-```
-
-The optional migration call is an operator action; autonomous scheduling is planned. Any language can call the HTTP API.
-
-| Method | Path |
-| --- | --- |
-| POST | /v1/modules |
-| POST | /v1/jobs |
-| GET | /v1/jobs/{id} |
-| POST | /v1/jobs/{id}/migrations |
-| POST | /v1/jobs/{id}/recover |
-| GET | /v1/nodes |
-| GET | /healthz |
-
-## Guest ABI
-
-A compatible module exports memory, alloc, dealloc, init, step, state_size, save, restore, result_size and result. Step returns 0 to yield and 1 to complete. Init/restore return 0 on success. Byte buffers use i32 pointers and sizes; guest-defined state must be complete and portable, and input must be immutable. The host checks signatures, memory bounds, limits and digests. Modules cannot import host functions in this MVP. The supplied WAT guest is reproducible via `wat2wasm examples/batch/batch.wat -o examples/batch/batch.wasm`.
-
-## Development
+### Development
 
 ```sh
 go test ./...
@@ -120,25 +317,26 @@ go vet ./...
 go test ./integration -bench=. -run='^$'
 ```
 
-Tests exercise actual Wasm execution, safe-point migration, stale generation rejection, duplicate checkpoint fencing, coordinator restart, expired-owner recovery and corrupted state rejection. `go test ./...`, `go test -race ./...`, `go vet ./...` and binary compilation passed during MVP development. GitHub Actions is configured to check formatting, vet, race tests and compilation.
+The existing tests cover real Wasm execution, checkpoint handoff, stale generation rejection, duplicate checkpoint fencing, coordinator restart, expired-owner recovery and corrupt state rejection. Build, vet and race tests passed locally during MVP development.
 
-## What's next
+### Limitations
 
-1. Versioned checkpoint schema, SQLite persistence and independent blob storage.
-2. Durable migration requests, destination preparation and cancellation/retry logic.
-3. Resource telemetry, automatic placement and migration policies.
-4. Authentication, TLS, observability and failure testing across actual hosts.
-5. Reproducible benchmarks and deployment packaging.
+- One authoritative coordinator persists its full state in atomically replaced JSON. SQLite and independent checkpoint storage are planned.
+- Migration is cooperative, not transparent instruction-level suspension. Each step currently restores a fresh instance.
+- A recent heartbeat is the basis of destination availability; the durable prepare/commit/activate protocol is planned.
+- Work between committed checkpoints may be repeated after failure; arbitrary external effects are not exactly-once.
+- The default coordinator listen address is loopback. A non-loopback bind requires `--allow-insecure-remote`. Do not expose this unauthenticated runtime to the Internet.
 
-See [plan.md](plan.md) for the remaining implementation tasks.
+See [plan.md](plan.md) for remaining implementation milestones.
 
-## Limitations
+## License
 
-- Single trusted coordinator with atomic JSON persistence, not replicated storage or SQLite yet.
-- Cooperative safe points; each step restores a fresh Wasm instance. No arbitrary instruction-level suspension.
-- Destination readiness is based on recent heartbeat, not a prepared instance. Failed targets require explicit recovery.
-- At-least-once computation between committed checkpoints; only accepted result/checkpoint commits are fenced. Arbitrary external effects are unsupported.
-- No authentication, TLS, public multi-tenancy, autonomous migration, resource telemetry or production-grade isolation yet.
-- Coordinator state is persisted as a whole; this is a correctness-focused prototype rather than a high-throughput production runtime.
+See [LICENSE](LICENSE).
 
-[Implementation plan](plan.md) · [wazero](https://wazero.io/) · [WebAssembly specification](https://webassembly.github.io/spec/core/)
+---
+
+<div align="center">
+
+**Parallax** · [Source](src/) · [Go SDK](sdk/go/) · [Development plan](plan.md)
+
+</div>
