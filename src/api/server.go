@@ -4,11 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"github.com/Voyrox/Parallax/src/auth"
+	"fmt"
 	"io"
 	"net/http"
 	"strings"
 
+	"github.com/Voyrox/Parallax/src/auth"
 	"github.com/Voyrox/Parallax/src/core"
 	"github.com/Voyrox/Parallax/src/store"
 )
@@ -28,6 +29,25 @@ func New(s *store.Store, signers ...*auth.Signer) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		write(w, http.StatusOK, map[string]string{"status": "ok"})
+	})
+	mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, r *http.Request) {
+		if err := s.Ready(); err != nil {
+			write(w, http.StatusServiceUnavailable, map[string]string{"status": "not ready"})
+			return
+		}
+		write(w, http.StatusOK, map[string]string{"status": "ready"})
+	})
+	mux.HandleFunc("GET /metrics", func(w http.ResponseWriter, r *http.Request) {
+		if !permitted(w, r, auth.Operator, "") {
+			return
+		}
+		metrics, err := s.Metrics()
+		if err != nil {
+			write(w, http.StatusServiceUnavailable, map[string]string{"error": "metrics unavailable"})
+			return
+		}
+		w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
+		fmt.Fprintf(w, "# TYPE parallax_jobs gauge\nparallax_jobs{status=\"running\"} %d\nparallax_jobs{status=\"completed\"} %d\nparallax_jobs{status=\"failed\"} %d\n# TYPE parallax_checkpoints gauge\nparallax_checkpoints %d\n# TYPE parallax_active_workers gauge\nparallax_active_workers %d\n", metrics.Running, metrics.Completed, metrics.Failed, metrics.Checkpoints, metrics.ActiveNodes)
 	})
 	mux.HandleFunc("GET /v1/auth/me", func(w http.ResponseWriter, r *http.Request) {
 		claims, ok := r.Context().Value(identityKey{}).(*auth.Claims)
@@ -50,7 +70,7 @@ func New(s *store.Store, signers ...*auth.Signer) http.Handler {
 		return mux
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/healthz" {
+		if r.URL.Path == "/healthz" || r.URL.Path == "/readyz" {
 			mux.ServeHTTP(w, r)
 			return
 		}

@@ -2,12 +2,15 @@ package auth
 
 import (
 	"crypto/rand"
+	"database/sql"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"time"
 
+	"github.com/Voyrox/Parallax/src/db"
 	"github.com/golang-jwt/jwt/v5"
 )
 
@@ -23,7 +26,10 @@ type Claims struct {
 	jwt.RegisteredClaims
 }
 
-type Signer struct{ key []byte }
+type Signer struct {
+	key []byte
+	db  *sql.DB
+}
 
 func Open(dir string) (*Signer, error) {
 	if err := os.MkdirAll(dir, 0700); err != nil {
@@ -54,6 +60,17 @@ func Open(dir string) (*Signer, error) {
 			return nil, err
 		}
 		key, err = os.ReadFile(path)
+		if err == nil {
+			parent, e := os.Open(dir)
+			if e != nil {
+				return nil, e
+			}
+			e = parent.Sync()
+			parent.Close()
+			if e != nil {
+				return nil, e
+			}
+		}
 	}
 	if err != nil {
 		return nil, err
@@ -65,7 +82,20 @@ func Open(dir string) (*Signer, error) {
 	if !info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0 || len(key) != 32 {
 		return nil, errors.New("invalid auth.key; expected 32-byte private regular file")
 	}
-	return &Signer{key: key}, nil
+	database, err := db.Open(filepath.Join(dir, "credentials.sqlite"))
+	if err != nil {
+		return nil, err
+	}
+	for _, statement := range []string{
+		"CREATE TABLE IF NOT EXISTS credentials (id TEXT PRIMARY KEY, role TEXT NOT NULL, subject TEXT NOT NULL, issued_at INTEGER NOT NULL, expires_at INTEGER NOT NULL)",
+		"CREATE TABLE IF NOT EXISTS revocations (id TEXT PRIMARY KEY, revoked_at INTEGER NOT NULL)",
+	} {
+		if _, err = database.Exec(statement); err != nil {
+			database.Close()
+			return nil, err
+		}
+	}
+	return &Signer{key: key, db: database}, nil
 }
 
 func validSubject(s string) bool {
@@ -90,7 +120,15 @@ func (s *Signer) Issue(role, subject string, ttl time.Duration) (string, error) 
 		return "", err
 	}
 	claims := Claims{Role: role, RegisteredClaims: jwt.RegisteredClaims{Issuer: issuer, Audience: jwt.ClaimStrings{audience}, Subject: subject, ID: fmt.Sprintf("%x", id), IssuedAt: jwt.NewNumericDate(now), NotBefore: jwt.NewNumericDate(now), ExpiresAt: jwt.NewNumericDate(now.Add(ttl))}}
-	return jwt.NewWithClaims(jwt.SigningMethodHS256, claims).SignedString(s.key)
+	raw, err := jwt.NewWithClaims(jwt.SigningMethodHS256, claims).SignedString(s.key)
+	if err != nil {
+		return "", err
+	}
+	_, err = s.db.Exec("INSERT INTO credentials(id,role,subject,issued_at,expires_at) VALUES(?,?,?,?,?)", claims.ID, role, subject, now.Unix(), claims.ExpiresAt.Unix())
+	if err != nil {
+		return "", err
+	}
+	return raw, nil
 }
 
 func (s *Signer) Verify(raw string) (*Claims, error) {
@@ -102,5 +140,54 @@ func (s *Signer) Verify(raw string) (*Claims, error) {
 	if err != nil || (claims.Role != Operator && claims.Role != Worker) || !validSubject(claims.Subject) || claims.IssuedAt == nil || claims.NotBefore == nil || claims.ID == "" {
 		return nil, errors.New("invalid or expired token")
 	}
+	var revoked int
+	if err = s.db.QueryRow("SELECT EXISTS(SELECT 1 FROM revocations WHERE id=?)", claims.ID).Scan(&revoked); err != nil || revoked != 0 {
+		return nil, errors.New("invalid, revoked or unavailable credential")
+	}
 	return claims, nil
+}
+
+type Credential struct {
+	ID        string     `json:"id"`
+	Role      string     `json:"role"`
+	Subject   string     `json:"subject"`
+	IssuedAt  time.Time  `json:"issued_at"`
+	ExpiresAt time.Time  `json:"expires_at"`
+	RevokedAt *time.Time `json:"revoked_at,omitempty"`
+}
+
+func (s *Signer) Close() error { return s.db.Close() }
+
+func (s *Signer) Revoke(id string) error {
+	decoded, err := hex.DecodeString(id)
+	if err != nil || len(decoded) != 16 || hex.EncodeToString(decoded) != id {
+		return errors.New("invalid credential ID")
+	}
+	_, err = s.db.Exec("INSERT INTO revocations(id,revoked_at) VALUES(?,?) ON CONFLICT(id) DO NOTHING", id, time.Now().Unix())
+	return err
+}
+
+func (s *Signer) List() ([]Credential, error) {
+	rows, err := s.db.Query("SELECT c.id,c.role,c.subject,c.issued_at,c.expires_at,r.revoked_at FROM credentials c LEFT JOIN revocations r ON c.id=r.id ORDER BY c.issued_at DESC,c.id")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []Credential{}
+	for rows.Next() {
+		var c Credential
+		var issued, expires int64
+		var revoked sql.NullInt64
+		if err = rows.Scan(&c.ID, &c.Role, &c.Subject, &issued, &expires, &revoked); err != nil {
+			return nil, err
+		}
+		c.IssuedAt = time.Unix(issued, 0).UTC()
+		c.ExpiresAt = time.Unix(expires, 0).UTC()
+		if revoked.Valid {
+			at := time.Unix(revoked.Int64, 0).UTC()
+			c.RevokedAt = &at
+		}
+		out = append(out, c)
+	}
+	return out, rows.Err()
 }

@@ -8,7 +8,7 @@ import { connection, coordinatorURL, saveProfile, clearProfile, type Profile } f
 
 const execute = promisify(execFile);
 const runtime = process.env.PARALLAX_RUNTIME || 'parallax-runtime';
-type Identity = { role: string; sub: string };
+type Identity = { role: string; sub: string; jti?: string; exp?: number };
 type Result = Record<string, unknown> | Record<string, unknown>[];
 
 const env = (profile: Profile) => ({ ...process.env, PARALLAX_URL: profile.url, PARALLAX_TOKEN: profile.token });
@@ -45,6 +45,9 @@ function Help() {
             ['coordinator [flags]', 'Start the Go control plane'],
             ['worker [flags]', 'Connect a Go execution worker'],
             ['token [flags]', 'Issue a token on the coordinator host'],
+            ['token list / revoke', 'Inspect or revoke credentials locally'],
+            ['cert init / renew / status', 'Manage private coordinator TLS certificates'],
+            ['storage gc / verify', 'Prune or verify checkpoint storage offline'],
         ].map(([command, description]) => <Box key={command} gap={2}><Box width={31}><Text color="cyan">{command}</Text></Box><Text>{description}</Text></Box>)}
         <Box marginTop={1}><Text dimColor>Use --json for machine-readable results. Set PARALLAX_RUNTIME to locate the Go runtime.</Text></Box>
     </Box>;
@@ -55,7 +58,7 @@ function Display({command, data}: {command: string; data: Result}) {
         <Text bold>{data.length} workers</Text>
         {data.map(node => <Box key={String(node.id)} flexDirection="column"><Box gap={1}><Badge color="cyan">{String(node.id)}</Badge><Text>{(node.languages as string[] | undefined)?.join(' · ') || 'wasm'}</Text></Box><Text dimColor>Last seen: {String(node.last_seen)}</Text></Box>)}
     </Box>;
-    if (command === 'whoami' || command === 'login') return <Box flexDirection="column"><StatusMessage variant="success">Connected</StatusMessage><Text>Identity: {String(data.sub)} ({String(data.role)})</Text></Box>;
+    if (command === 'whoami' || command === 'login') return <Box flexDirection="column"><StatusMessage variant="success">Connected</StatusMessage><Text>Identity: {String(data.sub)} ({String(data.role)})</Text>{data.jti ? <Text dimColor>Credential: {String(data.jti)}</Text> : null}</Box>;
     if (command === 'deploy') return <Box flexDirection="column"><StatusMessage variant="success">Deployed {String(data.name)}</StatusMessage><Text dimColor>{String(data.language)} · {String(data.digest)}</Text></Box>;
     if ('id' in data) {
         return <Box flexDirection="column" gap={1}><Box gap={1}><Badge color={data.status === 'failed' ? 'red' : 'cyan'}>{String(data.status)}</Badge><Text bold>{String(data.id)}</Text></Box>
@@ -98,7 +101,7 @@ async function run() {
     const args = raw.filter(arg => arg !== '--json');
     const command = args[0];
     if (!command || ['help', '--help', '-h'].includes(command)) { const view = render(<Help/>); view.unmount(); return; }
-    if (['coordinator', 'worker', 'token'].includes(command)) {
+    if (['coordinator', 'worker', 'token', 'cert', 'storage'].includes(command)) {
         let profile = {url: '', token: ''};
         if (command === 'worker') {
             const urlIndex = args.findIndex(x => x === '--url' || x === '-url');

@@ -34,7 +34,7 @@ func TestRecoverFencesExpiredOwner(t *testing.T) {
 		t.Fatalf("recovered active owner: %v", err)
 	}
 	s.mu.Lock()
-	s.data.Nodes["a"] = core.Node{ID: "a", LastSeen: time.Now().Add(-time.Minute)}
+	s.nodes["a"] = core.Node{ID: "a", LastSeen: time.Now().Add(-time.Minute)}
 	s.mu.Unlock()
 	j, err = s.Recover(j.ID, "b")
 	if err != nil || j.Generation != 2 || j.Sequence != 1 || string(j.State) != "checkpoint" {

@@ -8,7 +8,7 @@ jobs:
       - run: docker compose up --build -d --wait --wait-timeout 180
       - name: Verify authenticated migration
         run: |
-          docker compose cp coordinator:/tls/tls.crt /tmp/parallax-ca.crt
+          docker compose cp coordinator:/data/managed-tls/ca.crt /tmp/parallax-ca.crt
           export SSL_CERT_FILE=/tmp/parallax-ca.crt
           export PARALLAX_URL=https://localhost:8443
           export PARALLAX_TOKEN="$(docker compose exec -T coordinator parallax-runtime token --data /data --role operator --subject ci)"

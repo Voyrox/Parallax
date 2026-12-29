@@ -2,6 +2,7 @@ package store
 
 import (
 	"crypto/rand"
+	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	"github.com/Voyrox/Parallax/src/core"
+	"github.com/Voyrox/Parallax/src/db"
 )
 
 var (
@@ -22,7 +24,48 @@ var (
 	ErrInvalid  = errors.New("invalid request")
 )
 
-type state struct {
+const schema = `
+CREATE TABLE modules (
+    digest TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    language TEXT NOT NULL,
+    blob TEXT NOT NULL
+);
+CREATE TABLE names (
+    name TEXT PRIMARY KEY,
+    digest TEXT NOT NULL REFERENCES modules(digest)
+);
+CREATE TABLE jobs (
+    id TEXT PRIMARY KEY,
+    module TEXT NOT NULL REFERENCES modules(digest),
+    input_digest TEXT NOT NULL,
+    owner TEXT NOT NULL,
+    generation INTEGER NOT NULL CHECK(generation > 0),
+    sequence INTEGER NOT NULL CHECK(sequence >= 0),
+    status TEXT NOT NULL CHECK(status IN ('running','completed','failed')),
+    target TEXT NOT NULL DEFAULT '',
+    state_digest TEXT NOT NULL DEFAULT '',
+    result_digest TEXT NOT NULL DEFAULT '',
+    error TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX jobs_owner ON jobs(owner,status,sequence,id);
+CREATE TABLE checkpoints (
+    job_id TEXT NOT NULL REFERENCES jobs(id),
+    sequence INTEGER NOT NULL,
+    generation INTEGER NOT NULL,
+    module TEXT NOT NULL,
+    input_digest TEXT NOT NULL,
+    version INTEGER NOT NULL,
+    digest TEXT NOT NULL,
+    size INTEGER NOT NULL,
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY(job_id,sequence)
+);
+`
+
+const jobColumns = "id,module,input_digest,owner,generation,sequence,status,target,state_digest,result_digest,error"
+
+type legacyState struct {
 	Modules map[string]core.Module `json:"modules"`
 	Names   map[string]string      `json:"names"`
 	Jobs    map[string]core.Job    `json:"jobs"`
@@ -30,10 +73,18 @@ type state struct {
 }
 
 type Store struct {
-	mu   sync.Mutex
-	path string
-	lock *os.File
-	data state
+	mu    sync.Mutex
+	db    *sql.DB
+	lock  *os.File
+	blobs blobs
+	nodes map[string]core.Node
+}
+
+type rowScanner interface{ Scan(...any) error }
+
+type jobRecord struct {
+	core.Job
+	resultDigest string
 }
 
 func Open(dir string) (*Store, error) {
@@ -44,76 +95,60 @@ func Open(dir string) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+	if err = syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
 		lock.Close()
 		return nil, fmt.Errorf("data directory already in use: %w", err)
 	}
-	s := &Store{path: filepath.Join(dir, "state.json"), lock: lock, data: state{
-		Modules: map[string]core.Module{}, Names: map[string]string{}, Jobs: map[string]core.Job{}, Nodes: map[string]core.Node{},
-	}}
-	data, err := os.ReadFile(s.path)
-	if err == nil {
-		if err := json.Unmarshal(data, &s.data); err != nil {
-			s.Close()
-			return nil, err
+	s := &Store{lock: lock, blobs: blobs{dir: filepath.Join(dir, "blobs")}, nodes: map[string]core.Node{}}
+	fail := func(err error) (*Store, error) { s.Close(); return nil, err }
+	if err = os.MkdirAll(s.blobs.dir, 0700); err != nil {
+		return fail(err)
+	}
+	if err = syncDir(dir); err != nil {
+		return fail(err)
+	}
+	s.db, err = db.Open(filepath.Join(dir, "metadata.sqlite"))
+	if err != nil {
+		return fail(err)
+	}
+	var version int
+	if err = s.db.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
+		return fail(err)
+	}
+	if version == 0 {
+		tx, err := s.db.Begin()
+		if err != nil {
+			return fail(err)
 		}
-		if s.data.Modules == nil || s.data.Names == nil || s.data.Jobs == nil || s.data.Nodes == nil {
-			s.Close()
-			return nil, errors.New("invalid state file")
+		if _, err = tx.Exec(schema); err == nil {
+			err = s.importLegacy(tx, filepath.Join(dir, "state.json"))
 		}
-	} else if !errors.Is(err, os.ErrNotExist) {
-		s.Close()
-		return nil, err
+		if err == nil {
+			_, err = tx.Exec("PRAGMA user_version=1")
+		}
+		if err == nil {
+			err = tx.Commit()
+		} else {
+			tx.Rollback()
+		}
+		if err != nil {
+			return fail(err)
+		}
+	} else if version != 1 {
+		return fail(fmt.Errorf("unsupported metadata schema version %d", version))
+	}
+	if err = syncDir(dir); err != nil {
+		return fail(err)
 	}
 	return s, nil
 }
 
 func (s *Store) Close() error {
-	return s.lock.Close()
-}
-
-func (s *Store) mutate(fn func(*state) error) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	raw, err := json.Marshal(s.data)
-	if err != nil {
-		return err
+	var err error
+	if s.db != nil {
+		err = s.db.Close()
 	}
-	var next state
-	if err := json.Unmarshal(raw, &next); err != nil {
-		return err
-	}
-	if err := fn(&next); err != nil {
-		return err
-	}
-	raw, err = json.Marshal(next)
-	if err != nil {
-		return err
-	}
-	file, err := os.CreateTemp(filepath.Dir(s.path), ".state-")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(file.Name())
-	if _, err = file.Write(raw); err == nil {
-		err = file.Sync()
-	}
-	if closeErr := file.Close(); err == nil {
-		err = closeErr
-	}
-	if err != nil {
-		return err
-	}
-	if err := os.Rename(file.Name(), s.path); err != nil {
-		return err
-	}
-	s.data = next
-	dir, err := os.Open(filepath.Dir(s.path))
-	if err != nil {
-		return err
-	}
-	defer dir.Close()
-	return dir.Sync()
+	return errors.Join(err, s.lock.Close())
 }
 
 func validID(id string) bool {
@@ -128,27 +163,50 @@ func validID(id string) bool {
 	return true
 }
 
+func (s *Store) transaction(fn func(*sql.Tx) error) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err = fn(tx); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func (s *Store) putModule(tx *sql.Tx, m core.Module) error {
+	blob, err := s.blobs.put(m.Code, core.MaxModule)
+	if err != nil {
+		return err
+	}
+	_, err = tx.Exec("INSERT INTO modules(digest,name,language,blob) VALUES(?,?,?,?) ON CONFLICT(digest) DO UPDATE SET name=excluded.name", m.Digest, m.Name, m.Language, blob)
+	return err
+}
+
 func (s *Store) Deploy(m core.Module) (core.Module, error) {
 	if !validID(m.Name) || !core.ValidLanguage(m.Language) || len(m.Code) == 0 || len(m.Code) > core.MaxModule {
 		return core.Module{}, ErrInvalid
 	}
 	m.Language = core.Language(m.Language)
 	m.Digest = core.ModuleDigest(m.Language, m.Code)
-	err := s.mutate(func(d *state) error {
-		d.Modules[m.Digest] = m
-		d.Names[m.Name] = m.Digest
-		return nil
+	err := s.transaction(func(tx *sql.Tx) error {
+		if err := s.putModule(tx, m); err != nil {
+			return err
+		}
+		_, err := tx.Exec("INSERT INTO names(name,digest) VALUES(?,?) ON CONFLICT(name) DO UPDATE SET digest=excluded.digest", m.Name, m.Digest)
+		return err
 	})
 	m.Code = nil
 	return m, err
 }
 
-func (s *Store) Register(id string) error {
-	return s.RegisterLanguages(id, nil)
-}
+func (s *Store) Register(id string) error { return s.RegisterLanguages(id, nil) }
 
 func (s *Store) RegisterLanguages(id string, languages []string) error {
-	if !validID(id) {
+	if !validID(id) || len(languages) > 4 {
 		return ErrInvalid
 	}
 	for _, language := range languages {
@@ -156,170 +214,263 @@ func (s *Store) RegisterLanguages(id string, languages []string) error {
 			return ErrInvalid
 		}
 	}
-	if len(languages) > 4 {
-		return ErrInvalid
-	}
 	s.mu.Lock()
-	s.data.Nodes[id] = core.Node{ID: id, LastSeen: time.Now().UTC(), Languages: append([]string(nil), languages...)}
-	s.mu.Unlock()
+	defer s.mu.Unlock()
+	s.nodes[id] = core.Node{ID: id, LastSeen: time.Now().UTC(), Languages: append([]string(nil), languages...)}
 	return nil
 }
 
-func available(d *state, id string) bool {
-	n, ok := d.Nodes[id]
-	return ok && time.Since(n.LastSeen) < 30*time.Second
+func (s *Store) available(id string) bool {
+	node, ok := s.nodes[id]
+	return ok && time.Since(node.LastSeen) < 30*time.Second
 }
 
-func eligible(d *state, id, language string) bool {
-	return available(d, id) && core.Supports(d.Nodes[id].Languages, language)
+func (s *Store) eligible(id, language string) bool {
+	return s.available(id) && core.Supports(s.nodes[id].Languages, language)
 }
 
 func (s *Store) Nodes() []core.Node {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	out := make([]core.Node, 0, len(s.data.Nodes))
-	for _, n := range s.data.Nodes {
-		out = append(out, n)
+	out := make([]core.Node, 0, len(s.nodes))
+	for _, node := range s.nodes {
+		node.Languages = append([]string(nil), node.Languages...)
+		out = append(out, node)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
 	return out
 }
 
-func (s *Store) Submit(req core.SubmitRequest) (core.Job, error) {
-	var job core.Job
-	if len(req.Input) > core.MaxInput {
-		return job, ErrInvalid
+func scanJob(row rowScanner) (jobRecord, error) {
+	var j jobRecord
+	err := row.Scan(&j.ID, &j.Module, &j.InputDigest, &j.Owner, &j.Generation, &j.Sequence, &j.Status, &j.Target, &j.StateDigest, &j.resultDigest, &j.Error)
+	if errors.Is(err, sql.ErrNoRows) {
+		return j, ErrNotFound
 	}
-	err := s.mutate(func(d *state) error {
-		digest := req.Module
-		if name, ok := d.Names[digest]; ok {
-			digest = name
+	return j, err
+}
+
+func (s *Store) hydrate(tx *sql.Tx, j jobRecord) (core.Job, error) {
+	var err error
+	j.Input, err = s.blobs.get(j.InputDigest, core.MaxInput)
+	if err != nil {
+		return core.Job{}, err
+	}
+	if j.Sequence > 0 {
+		var module, input, digest string
+		var version, size int
+		var generation uint64
+		err = tx.QueryRow("SELECT module,input_digest,version,digest,size,generation FROM checkpoints WHERE job_id=? AND sequence=?", j.ID, j.Sequence).Scan(&module, &input, &version, &digest, &size, &generation)
+		if err != nil {
+			return core.Job{}, err
 		}
-		module, ok := d.Modules[digest]
-		if !ok {
+		if version != 1 || module != j.Module || input != j.InputDigest || digest != j.StateDigest || size < 0 || size > core.MaxState || generation == 0 || generation > j.Generation {
+			return core.Job{}, errors.New("invalid checkpoint metadata")
+		}
+		j.State, err = s.blobs.get(digest, core.MaxState)
+		if err != nil {
+			return core.Job{}, err
+		}
+		if len(j.State) != size {
+			return core.Job{}, errors.New("checkpoint size mismatch")
+		}
+	}
+	if j.resultDigest != "" {
+		j.Result, err = s.blobs.get(j.resultDigest, core.MaxResult)
+		if err != nil {
+			return core.Job{}, err
+		}
+	}
+	return j.Job, nil
+}
+
+func (s *Store) insertJob(tx *sql.Tx, j jobRecord) error {
+	_, err := tx.Exec("INSERT INTO jobs("+jobColumns+") VALUES(?,?,?,?,?,?,?,?,?,?,?)", j.ID, j.Module, j.InputDigest, j.Owner, j.Generation, j.Sequence, j.Status, j.Target, j.StateDigest, j.resultDigest, j.Error)
+	return err
+}
+
+func (s *Store) checkpoint(tx *sql.Tx, j jobRecord, generation uint64) error {
+	_, err := tx.Exec("INSERT INTO checkpoints(job_id,sequence,generation,module,input_digest,version,digest,size,created_at) VALUES(?,?,?,?,?,1,?,?,?)", j.ID, j.Sequence, generation, j.Module, j.InputDigest, j.StateDigest, len(j.State), time.Now().UnixNano())
+	return err
+}
+
+func (s *Store) updateJob(tx *sql.Tx, j, previous jobRecord) error {
+	result, err := tx.Exec("UPDATE jobs SET owner=?,generation=?,sequence=?,status=?,target=?,state_digest=?,result_digest=?,error=? WHERE id=? AND owner=? AND generation=? AND sequence=? AND status=?", j.Owner, j.Generation, j.Sequence, j.Status, j.Target, j.StateDigest, j.resultDigest, j.Error, j.ID, previous.Owner, previous.Generation, previous.Sequence, previous.Status)
+	if err != nil {
+		return err
+	}
+	count, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if count != 1 {
+		return ErrConflict
+	}
+	return nil
+}
+
+func (s *Store) Submit(req core.SubmitRequest) (core.Job, error) {
+	if len(req.Input) > core.MaxInput {
+		return core.Job{}, ErrInvalid
+	}
+	var out core.Job
+	err := s.transaction(func(tx *sql.Tx) error {
+		var digest, language string
+		err := tx.QueryRow("SELECT digest,language FROM modules WHERE digest=COALESCE((SELECT digest FROM names WHERE name=?),?)", req.Module, req.Module).Scan(&digest, &language)
+		if errors.Is(err, sql.ErrNoRows) {
 			return ErrNotFound
 		}
-		if core.Language(module.Language) != core.LanguageWasm && !json.Valid(req.Input) {
+		if err != nil {
+			return err
+		}
+		if language != core.LanguageWasm && !json.Valid(req.Input) {
 			return fmt.Errorf("%w: script input must be JSON", ErrInvalid)
 		}
 		owner := req.Node
 		if owner == "" {
 			count := map[string]int{}
-			for _, j := range d.Jobs {
-				if j.Status == core.Running {
-					count[j.Owner]++
-				}
+			rows, err := tx.Query("SELECT owner,COUNT(*) FROM jobs WHERE status='running' GROUP BY owner")
+			if err != nil {
+				return err
 			}
-			for id := range d.Nodes {
-				if eligible(d, id, module.Language) && (owner == "" || count[id] < count[owner] || count[id] == count[owner] && id < owner) {
+			for rows.Next() {
+				var id string
+				var n int
+				if err = rows.Scan(&id, &n); err != nil {
+					rows.Close()
+					return err
+				}
+				count[id] = n
+			}
+			if err = rows.Err(); err != nil {
+				rows.Close()
+				return err
+			}
+			rows.Close()
+			for id := range s.nodes {
+				if s.eligible(id, language) && (owner == "" || count[id] < count[owner] || count[id] == count[owner] && id < owner) {
 					owner = id
 				}
 			}
 		}
-		if !eligible(d, owner, module.Language) {
+		if !s.eligible(owner, language) {
 			return fmt.Errorf("%w: no available worker", ErrConflict)
 		}
 		id := make([]byte, 16)
-		if _, err := rand.Read(id); err != nil {
+		if _, err = rand.Read(id); err != nil {
 			return err
 		}
-		job = core.Job{ID: hex.EncodeToString(id), Module: digest, Input: req.Input, InputDigest: core.Digest(req.Input), Owner: owner, Generation: 1, Status: core.Running}
-		d.Jobs[job.ID] = job
-		return nil
+		blob, err := s.blobs.put(req.Input, core.MaxInput)
+		if err != nil {
+			return err
+		}
+		out = core.Job{ID: hex.EncodeToString(id), Module: digest, Input: req.Input, InputDigest: blob, Owner: owner, Generation: 1, Status: core.Running}
+		return s.insertJob(tx, jobRecord{Job: out})
 	})
-	return job, err
+	return out, err
 }
 
 func (s *Store) Job(id string) (core.Job, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	j, ok := s.data.Jobs[id]
-	if !ok {
-		return j, ErrNotFound
-	}
-	return j, nil
+	var out core.Job
+	err := s.transaction(func(tx *sql.Tx) error {
+		j, err := scanJob(tx.QueryRow("SELECT "+jobColumns+" FROM jobs WHERE id=?", id))
+		if err != nil {
+			return err
+		}
+		out, err = s.hydrate(tx, j)
+		return err
+	})
+	return out, err
 }
 
 func (s *Store) Assignment(node string) (core.Assignment, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if !available(&s.data, node) {
-		return core.Assignment{}, ErrConflict
-	}
-	var best core.Job
-	found := false
-	for _, j := range s.data.Jobs {
-		if j.Status == core.Running && j.Owner == node && (!found || j.Sequence < best.Sequence || j.Sequence == best.Sequence && j.ID < best.ID) {
-			best = j
-			found = true
-		}
-	}
-	if !found {
-		return core.Assignment{}, ErrNotFound
-	}
-	m, ok := s.data.Modules[best.Module]
-	if !ok || core.ModuleDigest(m.Language, m.Code) != best.Module || core.Digest(best.Input) != best.InputDigest || best.Sequence > 0 && core.Digest(best.State) != best.StateDigest {
-		return core.Assignment{}, errors.New("corrupt checkpoint or module")
-	}
-	if !eligible(&s.data, node, m.Language) {
-		return core.Assignment{}, ErrConflict
-	}
-	return core.Assignment{Job: best, Module: m}, nil
-}
-
-func (s *Store) Migrate(id, target string) (core.Job, error) {
-	var out core.Job
-	err := s.mutate(func(d *state) error {
-		j, ok := d.Jobs[id]
-		if !ok {
-			return ErrNotFound
-		}
-		if j.Status != core.Running || j.Owner == target || !eligible(d, target, d.Modules[j.Module].Language) {
+	var out core.Assignment
+	err := s.transaction(func(tx *sql.Tx) error {
+		if !s.available(node) {
 			return ErrConflict
 		}
-		if j.Target != "" && j.Target != target {
+		j, err := scanJob(tx.QueryRow("SELECT "+jobColumns+" FROM jobs WHERE owner=? AND status='running' ORDER BY sequence,id LIMIT 1", node))
+		if err != nil {
+			return err
+		}
+		var m core.Module
+		var blob string
+		if err = tx.QueryRow("SELECT name,digest,language,blob FROM modules WHERE digest=?", j.Module).Scan(&m.Name, &m.Digest, &m.Language, &blob); err != nil {
+			return err
+		}
+		if !s.eligible(node, m.Language) {
 			return ErrConflict
 		}
-		j.Target = target
-		d.Jobs[id] = j
-		out = j
-		return nil
+		m.Code, err = s.blobs.get(blob, core.MaxModule)
+		if err != nil {
+			return err
+		}
+		if core.ModuleDigest(m.Language, m.Code) != j.Module {
+			return errors.New("corrupt module")
+		}
+		out.Job, err = s.hydrate(tx, j)
+		out.Module = m
+		return err
 	})
 	return out, err
 }
 
-func (s *Store) Recover(id, target string) (core.Job, error) {
+func (s *Store) transfer(id, target string, recovering bool) (core.Job, error) {
 	var out core.Job
-	err := s.mutate(func(d *state) error {
-		j, ok := d.Jobs[id]
-		if !ok {
-			return ErrNotFound
+	err := s.transaction(func(tx *sql.Tx) error {
+		j, err := scanJob(tx.QueryRow("SELECT "+jobColumns+" FROM jobs WHERE id=?", id))
+		if err != nil {
+			return err
 		}
-		if j.Status != core.Running || j.Owner == target || available(d, j.Owner) || !eligible(d, target, d.Modules[j.Module].Language) {
+		previous := j
+		var language string
+		if err = tx.QueryRow("SELECT language FROM modules WHERE digest=?", j.Module).Scan(&language); err != nil {
+			return err
+		}
+		if j.Status != core.Running || j.Owner == target || !s.eligible(target, language) {
 			return ErrConflict
 		}
-		j.Owner = target
-		j.Generation++
-		j.Target = ""
-		d.Jobs[id] = j
-		out = j
-		return nil
+		if recovering {
+			if s.available(j.Owner) {
+				return ErrConflict
+			}
+			j.Owner = target
+			j.Generation++
+			j.Target = ""
+		} else {
+			if j.Target != "" && j.Target != target {
+				return ErrConflict
+			}
+			j.Target = target
+		}
+		out, err = s.hydrate(tx, j)
+		if err != nil {
+			return err
+		}
+		return s.updateJob(tx, j, previous)
 	})
 	return out, err
 }
+
+func (s *Store) Migrate(id, target string) (core.Job, error) { return s.transfer(id, target, false) }
+func (s *Store) Recover(id, target string) (core.Job, error) { return s.transfer(id, target, true) }
 
 func (s *Store) Commit(id string, req core.CommitRequest) (core.Job, error) {
-	var out core.Job
 	if len(req.State) > core.MaxState || len(req.Result) > core.MaxResult || len(req.Error) > 4096 || req.Done && req.Error != "" {
-		return out, ErrInvalid
+		return core.Job{}, ErrInvalid
 	}
-	err := s.mutate(func(d *state) error {
-		j, ok := d.Jobs[id]
-		if !ok {
-			return ErrNotFound
+	var out core.Job
+	err := s.transaction(func(tx *sql.Tx) error {
+		j, err := scanJob(tx.QueryRow("SELECT "+jobColumns+" FROM jobs WHERE id=?", id))
+		if err != nil {
+			return err
 		}
+		previous := j
 		if j.Status != core.Running || j.Owner != req.Node || j.Generation != req.Generation || j.Sequence != req.Sequence {
 			return ErrConflict
+		}
+		if _, err = s.hydrate(tx, j); err != nil {
+			return err
 		}
 		if req.Error != "" {
 			j.Status = core.Failed
@@ -327,23 +478,103 @@ func (s *Store) Commit(id string, req core.CommitRequest) (core.Job, error) {
 		} else {
 			j.Sequence++
 			j.State = req.State
-			j.StateDigest = core.Digest(req.State)
+			j.StateDigest, err = s.blobs.put(req.State, core.MaxState)
+			if err != nil {
+				return err
+			}
+			if err = s.checkpoint(tx, j, j.Generation); err != nil {
+				return err
+			}
 			if req.Done {
 				j.Status = core.Completed
-				j.Result = req.Result
+				j.resultDigest, err = s.blobs.put(req.Result, core.MaxResult)
+				if err != nil {
+					return err
+				}
 			}
 		}
-		if j.Status == core.Running && j.Target != "" && eligible(d, j.Target, d.Modules[j.Module].Language) {
-			j.Owner = j.Target
-			j.Generation++
-			j.Target = ""
+		if j.Status == core.Running && j.Target != "" {
+			var language string
+			if err = tx.QueryRow("SELECT language FROM modules WHERE digest=?", j.Module).Scan(&language); err != nil {
+				return err
+			}
+			if s.eligible(j.Target, language) {
+				j.Owner = j.Target
+				j.Generation++
+				j.Target = ""
+			}
 		}
 		if j.Status != core.Running {
 			j.Target = ""
 		}
-		d.Jobs[id] = j
-		out = j
-		return nil
+		out, err = s.hydrate(tx, j)
+		if err != nil {
+			return err
+		}
+		return s.updateJob(tx, j, previous)
 	})
 	return out, err
+}
+
+func (s *Store) importLegacy(tx *sql.Tx, path string) error {
+	raw, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var d legacyState
+	if err = json.Unmarshal(raw, &d); err != nil {
+		return err
+	}
+	if d.Modules == nil || d.Names == nil || d.Jobs == nil || d.Nodes == nil {
+		return errors.New("invalid legacy store")
+	}
+	for digest, m := range d.Modules {
+		m.Language = core.Language(m.Language)
+		if core.ModuleDigest(m.Language, m.Code) != digest || m.Digest != digest {
+			return errors.New("corrupt legacy module")
+		}
+		if err = s.putModule(tx, m); err != nil {
+			return err
+		}
+	}
+	for name, digest := range d.Names {
+		if _, err = tx.Exec("INSERT INTO names(name,digest) VALUES(?,?)", name, digest); err != nil {
+			return err
+		}
+	}
+	for id, job := range d.Jobs {
+		j := jobRecord{Job: job}
+		if j.ID != id || core.Digest(j.Input) != j.InputDigest {
+			return errors.New("corrupt legacy input")
+		}
+		if _, err = s.blobs.put(j.Input, core.MaxInput); err != nil {
+			return err
+		}
+		if j.Sequence > 0 {
+			if core.Digest(j.State) != j.StateDigest {
+				return errors.New("corrupt legacy checkpoint")
+			}
+			if _, err = s.blobs.put(j.State, core.MaxState); err != nil {
+				return err
+			}
+		}
+		if j.Status == core.Completed {
+			j.resultDigest, err = s.blobs.put(j.Result, core.MaxResult)
+			if err != nil {
+				return err
+			}
+		}
+		if err = s.insertJob(tx, j); err != nil {
+			return err
+		}
+		if j.Sequence > 0 {
+			if err = s.checkpoint(tx, j, j.Generation); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }

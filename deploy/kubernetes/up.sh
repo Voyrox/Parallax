@@ -14,6 +14,7 @@ trap 'rm -rf "$tmp"' EXIT HUP INT TERM
 umask 077
 
 if ! k get secret parallax-tls >/dev/null 2>&1; then
+    if [ -n "${PARALLAX_CA_FILE:-}" ]; then echo "Create the parallax-tls Secret before supplying an external CA" >&2; exit 1; fi
     openssl req -x509 -newkey rsa:3072 -sha256 -nodes -days 365 \
         -subj '/CN=parallax-coordinator' \
         -addext 'subjectAltName=DNS:parallax-coordinator,DNS:localhost,IP:127.0.0.1' \
@@ -21,7 +22,11 @@ if ! k get secret parallax-tls >/dev/null 2>&1; then
         -keyout "$tmp/tls.key" -out "$tmp/tls.crt"
     k create secret tls parallax-tls --cert="$tmp/tls.crt" --key="$tmp/tls.key"
 fi
-k get secret parallax-tls -o jsonpath='{.data.tls\.crt}' | base64 -d > "$tmp/ca.crt"
+if [ -n "${PARALLAX_CA_FILE:-}" ]; then
+    cp "$PARALLAX_CA_FILE" "$tmp/ca.crt"
+else
+    k get secret parallax-tls -o jsonpath='{.data.tls\.crt}' | base64 -d > "$tmp/ca.crt"
+fi
 test -s "$tmp/ca.crt"
 k create configmap parallax-trust --from-file=ca.crt="$tmp/ca.crt" --dry-run=client -o yaml | k apply -f -
 sed "s|image: parallax:local|image: $image|" "$root/coordinator.yaml" | k apply -f -

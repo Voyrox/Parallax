@@ -46,3 +46,7 @@ go.work.sum
 /examples/cloudflare-worker/.dev.vars
 /examples/cloudflare-worker/.dev.vars.*
 /examples/cloudflare-worker/node_modules/
+
+/deploy/__pycache__/
+/cross-host-report.json
+/*.token

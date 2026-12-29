@@ -54,3 +54,57 @@ func TestJWTValidation(t *testing.T) {
 		t.Fatal("accepted wrong algorithm")
 	}
 }
+
+func TestPersistentRevocation(t *testing.T) {
+	dir := t.TempDir()
+	first, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer first.Close()
+	token, err := first.Issue(Worker, "node-a", time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	claims, err := first.Verify(token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = second.Revoke(claims.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err = second.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = first.Verify(token); err == nil {
+		t.Fatal("revocation not visible across connections")
+	}
+	another, err := first.Issue(Worker, "node-a", time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = first.Verify(another); err != nil {
+		t.Fatal(err)
+	}
+	third, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer third.Close()
+	if _, err = third.Verify(token); err == nil {
+		t.Fatal("revocation lost on restart")
+	}
+	list, err := third.List()
+	if err != nil || len(list) != 2 {
+		t.Fatalf("list: %+v %v", list, err)
+	}
+	for _, item := range list {
+		if item.ID == claims.ID && item.RevokedAt == nil {
+			t.Fatal("missing revocation metadata")
+		}
+	}
+}

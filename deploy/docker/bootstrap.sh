@@ -2,16 +2,11 @@
 set -eu
 umask 077
 
-if [ ! -s /tls/tls.crt ] && [ ! -s /tls/tls.key ]; then
-    openssl req -x509 -newkey rsa:3072 -sha256 -nodes -days 365 \
-        -subj '/CN=coordinator' \
-        -addext 'subjectAltName=DNS:coordinator,DNS:localhost,IP:127.0.0.1' \
-        -addext 'basicConstraints=critical,CA:TRUE' \
-        -keyout /tls/tls.key -out /tls/tls.crt
+if [ ! -s /data/managed-tls/server.pem ]; then
+    parallax-runtime cert init --data /data --hosts coordinator,localhost,127.0.0.1
 fi
-test -s /tls/tls.crt
-test -s /tls/tls.key
-cp /tls/tls.crt /trust/ca.crt
+parallax-runtime cert status --data /data
+cp /data/managed-tls/ca.crt /trust/ca.crt
 chmod 644 /trust/ca.crt
 
 parallax-runtime token --data /data --role worker --subject node-a --ttl 720h > /tokens/a/.token

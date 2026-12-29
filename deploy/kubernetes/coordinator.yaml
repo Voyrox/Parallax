@@ -55,11 +55,11 @@ spec:
               containerPort: 8443
           readinessProbe:
             exec:
-              command: ["curl", "-fsS", "--cacert", "/tls/tls.crt", "https://localhost:8443/healthz"]
+              command: ["curl", "-fsS", "--cacert", "/trust/ca.crt", "https://localhost:8443/readyz"]
             periodSeconds: 3
           livenessProbe:
             exec:
-              command: ["curl", "-fsS", "--cacert", "/tls/tls.crt", "https://localhost:8443/healthz"]
+              command: ["curl", "-fsS", "--cacert", "/trust/ca.crt", "https://localhost:8443/healthz"]
             periodSeconds: 10
             failureThreshold: 3
           securityContext:
@@ -80,6 +80,9 @@ spec:
             - name: tls
               mountPath: /tls
               readOnly: true
+            - name: trust
+              mountPath: /trust
+              readOnly: true
             - name: tmp
               mountPath: /tmp
       volumes:
@@ -90,5 +93,8 @@ spec:
           secret:
             secretName: parallax-tls
             defaultMode: 0440
+        - name: trust
+          configMap:
+            name: parallax-trust
         - name: tmp
           emptyDir: {}

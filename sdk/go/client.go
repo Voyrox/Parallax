@@ -58,8 +58,10 @@ func Connect(base, token string) (*Client, error) {
 }
 
 type Identity struct {
-	Role    string `json:"role"`
-	Subject string `json:"sub"`
+	Role      string `json:"role"`
+	Subject   string `json:"sub"`
+	ID        string `json:"jti,omitempty"`
+	ExpiresAt int64  `json:"exp,omitempty"`
 }
 
 func (c *Client) Whoami(ctx context.Context) (Identity, error) {

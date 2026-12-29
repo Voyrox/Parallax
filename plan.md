@@ -2,18 +2,14 @@
 
 This roadmap starts from the current cooperative-migration runtime. It contains only unfinished work. See [README.md](README.md) for implemented features, commands and verified migration results.
 
-## 1. Versioned checkpoint storage
+## 1. Storage hardening
 
-Replace whole-state JSON persistence with transactional metadata and independent immutable checkpoint/module blobs. Preserve the current ownership-generation and checkpoint-sequence invariants.
+- [ ] Separate storage interfaces for interchangeable durable backends; the current implementation uses SQLite metadata and local immutable blobs.
+- [ ] Add explicit guest ABI and per-guest state-schema versions to the existing versioned checkpoint envelope.
+- [ ] Add configurable online retention, quotas and deletion policies for retired jobs and modules; current offline GC preserves live references.
+- [ ] Exercise crash/disk-full fault injection at each fsync and commit boundary and implement a tested coordinated backup/restore procedure.
 
-- [ ] Define a versioned checkpoint envelope: job ID, module SHA-256, input SHA-256, guest ABI and state schema versions, producing generation, sequence, size, checksum and creation time.
-- [ ] Introduce storage interfaces under `src/store/` for job metadata and checkpoint/module blobs. Keep the existing coordinator-facing behavior stable.
-- [ ] Choose a maintained SQLite driver, create schema migrations and implement transactional job and ownership updates.
-- [ ] Implement independent content-addressed blob storage with bounded, streaming reads/writes, temporary files, fsync, rename and directory fsync. Publish metadata only after the blob is durable.
-- [ ] Add retention and garbage collection for checkpoints, orphaned files and unreferenced module/input blobs. Preserve the latest recoverable checkpoint.
-- [ ] Add a migration/import path from the existing JSON store, or explicitly document and enforce a clean-store upgrade policy.
-
-**Acceptance:** durable checkpoint data survives coordinator restart, a failed database/blob write cannot publish partial data, and incompatible checkpoint versions are rejected.
+**Acceptance:** a failed write cannot publish partial metadata, incompatible guest state versions fail safely, and an operator can restore a documented backup.
 
 ## 2. Migration protocol hardening
 
@@ -83,8 +79,8 @@ Create `src/scheduler/` and use the hardened migration protocol rather than bypa
 
 ## 5. Observability and developer experience
 
-- [ ] Add `GET /readyz` and Prometheus-compatible `GET /metrics` endpoints to the coordinator and appropriate worker metrics.
-- [ ] Report active jobs, checkpoint counts/bytes/latency, migration duration/outcomes, fenced commit errors, worker availability and scheduler decisions.
+- [ ] Extend coordinator readiness diagnostics and add detailed worker metrics.
+- [ ] Extend existing job/checkpoint/active-worker gauges with checkpoint bytes/latency, migration duration/outcomes, fenced commit errors, and scheduler decisions.
 - [ ] Record structured migration events with request IDs, job IDs and ownership generations.
 - [ ] Document all API requests, response codes, body limits, retries and failure behavior in `docs/API.md`.
 - [ ] Add a standalone Go backend example that submits work, polls results, decodes the binary result and handles migration status.
@@ -94,8 +90,8 @@ Create `src/scheduler/` and use the hardened migration protocol rather than bypa
 
 ## 6. Authentication and operational security
 
-- [ ] Add individual JWT revocation, automatic credential renewal, signing key rotation, stronger operator scopes and audit records.
-- [ ] Support optional mTLS and automated certificate lifecycle management.
+- [ ] Add automatic JWT renewal, signing-key rotation, stronger operator scopes and durable audit records.
+- [ ] Add optional mTLS, automated CA rotation and public ACME certificate provisioning; private leaf renewal and external certificate hot-reload are implemented.
 - [ ] Implement per-client resource and submission quotas, rate limits, and total module/input/checkpoint storage limits.
 - [ ] Define trusted publisher/signature policies for modules if needed. A content checksum detects corruption but is not proof of publisher identity.
 - [ ] Validate replay handling and audit ownership changes; avoid leaking job input or checkpoint payloads through logs and public-facing status endpoints.
@@ -107,9 +103,9 @@ Create `src/scheduler/` and use the hardened migration protocol rather than bypa
 ## 7. Reliability testing across hosts
 
 - [ ] Extend fault-injection tests to each migration transition: dropped acknowledgement, duplicated request, expired heartbeat, corrupt transfer, source crash, destination crash, coordinator restart and network partition.
-- [ ] Test atomic storage boundaries with failed writes, interrupted blob uploads and orphan cleanup.
-- [ ] Verify stale ownership generations cannot publish a result or advance a checkpoint after recovery, including delayed or replayed requests.
-- [ ] Run integration tests with two independent Linux hosts and different architectures where available. The existing validated demonstration uses separate local processes.
+- [ ] Extend existing injected write failures and orphan cleanup tests to interrupted physical writes and abrupt power-loss boundaries.
+- [ ] Exercise stale ownership fencing under real network partitions, delayed and replayed requests.
+- [ ] Execute the SSH cross-host validation harness on two independent authorized Linux hosts and different architectures where available; publish the generated report.
 - [ ] Test network degradation using controlled latency/loss; record how long recovery takes under intermittent communication.
 - [ ] Document the failure matrix and known limits; distinguish at-least-once computation from fenced committed progress.
 
@@ -140,7 +136,7 @@ The existing integration benchmark measures a Wasm step. Measure interpreter sta
 ## 9. Deployment and release
 
 - [ ] Package coordinator/worker binaries with documented systemd and versioned registry releases.
-- [ ] Validate Docker Compose and Kubernetes deployments on independent hosts; add production certificate provisioning, credential rotation, and backup/restore for persistent volumes.
+- [ ] Validate Docker Compose and Kubernetes deployments on independent hosts; add production public certificate provisioning, automatic credential rotation, and backup/restore for persistent volumes.
 - [ ] Add a Kubernetes operator or controller for distinct worker identities, safe draining, scaling and recovery.
 - [ ] Add scoped edge client credentials and rate limits for the Cloudflare Worker gateway; validate against a deployed edge instance.
 - [ ] Add an upgrade/backup/restore procedure and release workflow with reproducible build artifacts.
@@ -154,7 +150,7 @@ Preserve cooperative safe-point semantics and fenced commits until the broader c
 
 ## Implementation order
 
-1. Versioned checkpoint storage and durable migration protocol.
+1. Storage fault injection, backup/restore and durable migration protocol.
 2. ABI resilience and fault injection.
 3. Telemetry and resource-aware automatic scheduling.
 4. Token lifecycle, guest isolation and operational hardening before publicly exposed deployment.

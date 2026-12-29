@@ -3,8 +3,10 @@ package integration
 import (
 	"context"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -97,5 +99,100 @@ func TestAuthenticatedWorkers(t *testing.T) {
 func TestRemoteTokenRequiresTLS(t *testing.T) {
 	if _, err := parallax.Connect("http://example.com:8080", "token"); err == nil {
 		t.Fatal("accepted cleartext remote coordinator")
+	}
+}
+
+func TestRevocationRejectsLiveRequests(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	s, err := store.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	signer, err := auth.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer signer.Close()
+	token, err := signer.Issue(auth.Worker, "node-a", time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(api.New(s, signer))
+	defer server.Close()
+	client := parallax.NewClient(server.URL, parallax.WithToken(token))
+	if err = client.Register(ctx, "node-a"); err != nil {
+		t.Fatal(err)
+	}
+	identity, err := client.Whoami(ctx)
+	if err != nil || identity.ID == "" {
+		t.Fatalf("identity: %+v %v", identity, err)
+	}
+	admin, err := auth.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer admin.Close()
+	if err = admin.Revoke(identity.ID); err != nil {
+		t.Fatal(err)
+	}
+	err = client.Register(ctx, "node-a")
+	var apiErr *parallax.APIError
+	if !errors.As(err, &apiErr) || apiErr.Status != http.StatusUnauthorized {
+		t.Fatalf("revoked worker accepted: %v", err)
+	}
+}
+
+func TestReadinessAndMetrics(t *testing.T) {
+	dir := t.TempDir()
+	s, err := store.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	signer, err := auth.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer signer.Close()
+	server := httptest.NewServer(api.New(s, signer))
+	defer server.Close()
+	resp, err := http.Get(server.URL + "/readyz")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("readiness %d", resp.StatusCode)
+	}
+	resp, err = http.Get(server.URL + "/metrics")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated metrics %d", resp.StatusCode)
+	}
+	token, err := signer.Issue(auth.Operator, "admin", time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req, err := http.NewRequest("GET", server.URL+"/metrics", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	resp, err = http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("metrics %d", resp.StatusCode)
+	}
+	raw, err := io.ReadAll(resp.Body)
+	if err != nil || !strings.Contains(string(raw), "parallax_active_workers 0") {
+		t.Fatalf("metrics %s %v", raw, err)
 	}
 }

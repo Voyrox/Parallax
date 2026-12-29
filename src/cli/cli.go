@@ -17,13 +17,14 @@ import (
 	parallax "github.com/Voyrox/Parallax/sdk/go"
 	"github.com/Voyrox/Parallax/src/api"
 	"github.com/Voyrox/Parallax/src/auth"
+	certmgr "github.com/Voyrox/Parallax/src/cert"
 	"github.com/Voyrox/Parallax/src/store"
 	"github.com/Voyrox/Parallax/src/worker"
 )
 
 func Execute(ctx context.Context, args []string) error {
 	if len(args) == 0 {
-		return errors.New("usage: parallax coordinator|worker|token|whoami|deploy|run|inspect|migrate|recover|nodes")
+		return errors.New("usage: parallax coordinator|worker|token|cert|storage|whoami|deploy|run|inspect|migrate|recover|nodes")
 	}
 	if args[0] == "coordinator" {
 		return coordinator(ctx, args[1:])
@@ -33,6 +34,12 @@ func Execute(ctx context.Context, args []string) error {
 	}
 	if args[0] == "token" {
 		return token(args[1:])
+	}
+	if args[0] == "cert" {
+		return certificate(args[1:])
+	}
+	if args[0] == "storage" {
+		return storage(args[1:])
 	}
 	credential, err := readToken()
 	if err != nil {
@@ -108,6 +115,7 @@ func coordinator(ctx context.Context, args []string) error {
 	insecure := fs.Bool("insecure-local", false, "disable auth on loopback only")
 	cert := fs.String("tls-cert", "", "TLS certificate file")
 	key := fs.String("tls-key", "", "TLS private key file")
+	managed := fs.Bool("managed-tls", false, "use private CA and automatically renew the server certificate")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -120,7 +128,10 @@ func coordinator(ctx context.Context, args []string) error {
 	if (*cert == "") != (*key == "") {
 		return errors.New("provide both TLS certificate and key")
 	}
-	if !local && (*insecure || *cert == "") {
+	if *managed && *cert != "" {
+		return errors.New("managed TLS cannot be combined with external TLS files")
+	}
+	if !local && (*insecure || (*cert == "" && !*managed)) {
 		return errors.New("non-loopback coordinator requires authentication and TLS")
 	}
 	s, err := store.Open(*dir)
@@ -137,9 +148,39 @@ func coordinator(ctx context.Context, args []string) error {
 		if err != nil {
 			return err
 		}
+		defer signer.Close()
 		handler = api.New(s, signer)
 	}
 	server := &http.Server{Addr: *listen, Handler: handler, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 15 * time.Second, IdleTimeout: 30 * time.Second}
+	if *managed {
+		manager := certmgr.New(*dir)
+		if err = manager.Ensure(); err != nil {
+			return err
+		}
+		server.TLSConfig, err = manager.Config()
+		if err != nil {
+			return err
+		}
+		go func() {
+			ticker := time.NewTicker(time.Hour)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-ticker.C:
+					if err := manager.Ensure(); err != nil {
+						slog.Error("TLS renewal", "error", err)
+					}
+				}
+			}
+		}()
+	} else if *cert != "" {
+		server.TLSConfig, err = certmgr.ReloadingConfig(*cert, *key)
+		if err != nil {
+			return err
+		}
+	}
 	ln, err := net.Listen("tcp", *listen)
 	if err != nil {
 		return err
@@ -147,8 +188,8 @@ func coordinator(ctx context.Context, args []string) error {
 	slog.Info("coordinator started", "listen", ln.Addr())
 	done := make(chan error, 1)
 	go func() {
-		if *cert != "" {
-			done <- server.ServeTLS(ln, *cert, *key)
+		if server.TLSConfig != nil {
+			done <- server.ServeTLS(ln, "", "")
 		} else {
 			done <- server.Serve(ln)
 		}
@@ -206,6 +247,37 @@ func runWorker(ctx context.Context, args []string) error {
 }
 
 func token(args []string) error {
+	if len(args) > 0 && (args[0] == "list" || args[0] == "revoke") {
+		action := args[0]
+		fs := flag.NewFlagSet("token "+action, flag.ContinueOnError)
+		dir := fs.String("data", "data", "coordinator data directory")
+		id := fs.String("id", "", "credential ID")
+		if err := fs.Parse(args[1:]); err != nil {
+			return err
+		}
+		if fs.NArg() != 0 {
+			return errors.New("unexpected argument")
+		}
+		signer, err := auth.Open(*dir)
+		if err != nil {
+			return err
+		}
+		defer signer.Close()
+		if action == "revoke" {
+			if err = signer.Revoke(*id); err != nil {
+				return err
+			}
+			fmt.Println("revoked", *id)
+			return nil
+		}
+		list, err := signer.List()
+		if err != nil {
+			return err
+		}
+		enc := json.NewEncoder(os.Stdout)
+		enc.SetIndent("", "  ")
+		return enc.Encode(list)
+	}
 	fs := flag.NewFlagSet("token", flag.ContinueOnError)
 	dir := fs.String("data", "data", "coordinator data directory")
 	role := fs.String("role", "operator", "operator or worker")
@@ -218,6 +290,7 @@ func token(args []string) error {
 	if err != nil {
 		return err
 	}
+	defer signer.Close()
 	raw, err := signer.Issue(*role, *subject, *ttl)
 	if err != nil {
 		return err
@@ -251,4 +324,77 @@ func readToken() (string, error) {
 		return "", errors.New("empty token file")
 	}
 	return token, nil
+}
+
+func certificate(args []string) error {
+	if len(args) == 0 {
+		return errors.New("usage: parallax cert init|renew|status --data DIR [--hosts DNS,IP]")
+	}
+	action := args[0]
+	fs := flag.NewFlagSet("cert "+action, flag.ContinueOnError)
+	dir := fs.String("data", "data", "coordinator data directory")
+	hosts := fs.String("hosts", "", "comma-separated TLS DNS names or IPs")
+	if err := fs.Parse(args[1:]); err != nil {
+		return err
+	}
+	if fs.NArg() != 0 {
+		return errors.New("unexpected argument")
+	}
+	manager := certmgr.New(*dir)
+	var names []string
+	if *hosts != "" {
+		names = strings.Split(*hosts, ",")
+	}
+	var err error
+	switch action {
+	case "init":
+		err = manager.Init(names)
+	case "renew":
+		err = manager.Renew(names)
+	case "status":
+	default:
+		return errors.New("unknown certificate command")
+	}
+	if err != nil {
+		return err
+	}
+	status, err := manager.Status()
+	if err != nil {
+		return err
+	}
+	enc := json.NewEncoder(os.Stdout)
+	enc.SetIndent("", "  ")
+	return enc.Encode(status)
+}
+
+func storage(args []string) error {
+	if len(args) == 0 || (args[0] != "gc" && args[0] != "verify") {
+		return errors.New("usage: parallax storage gc|verify --data DIR [--retain N] (coordinator stopped)")
+	}
+	fs := flag.NewFlagSet("storage "+args[0], flag.ContinueOnError)
+	dir := fs.String("data", "data", "coordinator data directory")
+	retain := fs.Int("retain", 10, "number of latest checkpoints to retain per job")
+	if err := fs.Parse(args[1:]); err != nil {
+		return err
+	}
+	if fs.NArg() != 0 {
+		return errors.New("unexpected argument")
+	}
+	s, err := store.Open(*dir)
+	if err != nil {
+		return err
+	}
+	defer s.Close()
+	var result any
+	if args[0] == "verify" {
+		result, err = s.Verify()
+	} else {
+		result, err = s.GC(*retain)
+	}
+	if err != nil {
+		return err
+	}
+	enc := json.NewEncoder(os.Stdout)
+	enc.SetIndent("", "  ")
+	return enc.Encode(result)
 }

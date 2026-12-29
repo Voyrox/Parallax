@@ -46,7 +46,7 @@ parallax migrate JOB_ID los-angeles
 Parallax persists logical state between bounded steps and coordinates ownership transfer. A destination worker resumes from the last accepted checkpoint rather than starting the job over.
 
 > [!IMPORTANT]
-> Parallax currently implements cooperative safe-point migration, not transparent process migration. It is experimental and intended for trusted infrastructure. Native script execution is opt-in and is not sandboxed.
+> Parallax currently implements cooperative safe-point migration, not transparent process migration. It is currently a pre-release runtime intended for trusted infrastructure; see the [release-readiness gates](RELEASE.md). Native script execution is opt-in and is not sandboxed.
 
 ## Why Parallax?
 
@@ -282,7 +282,7 @@ docker compose up --build -d
 docker compose ps
 ~~~
 
-The local stack starts a coordinator, two Wasm-capable workers and a one-shot credential bootstrap service. The coordinator is bound to host loopback on port 8443, and the workers communicate over TLS with individual tokens. Checkpoints, signing key, local TLS certificate and worker credentials persist in separate named volumes.
+The local stack starts a coordinator, two Wasm-capable workers and a one-shot credential bootstrap service. The coordinator is bound to host loopback on port 8443, and the workers communicate over TLS with individual tokens. SQLite metadata, independent checkpoint blobs, signing key and managed private CA persist in the data volume. Worker tokens and the public CA certificate live in separate volumes. The managed leaf certificate is automatically renewed before expiration.
 
 Enable trusted native guests explicitly with both Compose files:
 
@@ -293,7 +293,7 @@ docker compose -f compose.yaml -f compose.native.yaml up --build -d
 On your host, install the CLI as described above, then export the local certificate and issue an operator token:
 
 ~~~sh
-docker compose cp coordinator:/tls/tls.crt /tmp/parallax-ca.crt
+docker compose cp coordinator:/data/managed-tls/ca.crt /tmp/parallax-ca.crt
 export SSL_CERT_FILE=/tmp/parallax-ca.crt
 docker compose exec coordinator parallax-runtime token --data /data --role operator --subject local
 parallax login https://localhost:8443
@@ -302,7 +302,7 @@ parallax nodes
 
 For the default Wasm-only configuration, deploy the included batch.wasm and binary input as shown above. For the native overlay, the script examples also work. The image includes Go runtime binaries, Node.js and Python, but native execution remains opt-in.
 
-To recreate expired worker credentials, stop the stack with docker compose down and start it again. Do not use down -v unless you intend to delete persistent checkpoints and keys. The generated certificate is for local development, not a public deployment.
+To recreate expired worker credentials, stop the stack with docker compose down and start it again. Do not use down -v unless you intend to delete persistent checkpoints and keys. The generated private CA is for trusted local development, not a publicly trusted certificate. On upgrade from the older Compose stack, export the new CA certificate again and log in against it.
 
 ### Kubernetes
 
@@ -334,7 +334,7 @@ parallax login https://localhost:8443
 parallax nodes
 ~~~
 
-The script generates development TLS credentials and initial worker tokens. For production, use appropriate certificate provisioning, restricted Kubernetes Secret access and token rotation; the current example uses 30-day worker tokens. Individual worker replica scaling, draining, automatic recovery and scheduling remain future work.
+The script generates development TLS credentials and initial worker tokens. For production, provision a stable CA and a TLS Secret named parallax-tls that includes the service DNS name and localhost. Pass PARALLAX_CA_FILE pointing at the trusted CA bundle when running the installer. The coordinator reloads renewed TLS files without a restart; the workers must trust the stable issuer. Restrict Kubernetes Secret access and rotate worker tokens; the current example uses 30-day worker tokens. Individual worker replica scaling, draining, automatic recovery and scheduling remain future work.
 
 ### Cloudflare Workers
 
@@ -396,6 +396,11 @@ A destination's last heartbeat and supported runtimes determine its eligibility.
 | `whoami` | Verify the active identity |
 | `logout` | Remove local saved credentials |
 | `token --role ROLE --subject ID` | Issue a JWT on the coordinator host |
+| `token list --data data` | List credential IDs, expiry and revocation metadata |
+| `token revoke --data data --id ID` | Revoke a credential locally |
+| `cert init / renew / status` | Manage private TLS certificates |
+| `storage gc --data data --retain N` | Prune checkpoint history while stopped |
+| `storage verify --data data` | Verify SQLite and referenced blob integrity offline |
 | `coordinator --data data` | Start the control plane |
 | `worker --id NODE` | Register and execute assigned jobs |
 | `deploy NAME FILE` | Upload a Wasm or script module (`.wasm`, `.js`, `.mjs`, `.ts`, `.mts`, `.py`) |
@@ -439,11 +444,11 @@ parallax worker --id los-angeles
 
 On your workstation, log in with a separately generated operator token, run `parallax nodes`, and deploy, inspect or migrate workloads. Workers connect outbound to the coordinator; they do not need to accept inbound connections or communicate directly with one another.
 
-Authentication uses [golang-jwt/jwt](https://github.com/golang-jwt/jwt) v5 with HS256, issuer/audience/expiry validation and node-bound worker identities. Remote HTTP is rejected. Operators may submit and manage jobs; workers may only register, fetch assignments and commit as their own node ID. Tokens expire and can be reissued locally; individual revocation and automatic renewal are not implemented. Protect the operator token and signing key, and run native guests only on trusted infrastructure. For local development only, `coordinator --insecure-local` explicitly disables authentication on loopback.
+Authentication uses [golang-jwt/jwt](https://github.com/golang-jwt/jwt) v5 with HS256, issuer/audience/expiry validation and node-bound worker identities. Remote HTTP is rejected. Operators may submit and manage jobs; workers may only register, fetch assignments and commit as their own node ID. Tokens expire and can be reissued locally; individual revocation is durable and checked on every authenticated API request. Automatic JWT renewal and signing-key rotation are not implemented. Protect the operator token and signing key, and run native guests only on trusted infrastructure. For local development only, `coordinator --insecure-local` explicitly disables authentication on loopback.
 
 ## HTTP API
 
-All public client operations are also available over HTTP using `Authorization: Bearer TOKEN` (except the public health check):
+All public client operations are also available over HTTP using `Authorization: Bearer TOKEN` (except the public health and readiness checks):
 
 | Method | Endpoint |
 | --- | --- |
@@ -455,6 +460,8 @@ All public client operations are also available over HTTP using `Authorization: 
 | POST | `/v1/jobs/{id}/recover` |
 | GET | `/v1/nodes` |
 | GET | `/healthz` |
+| GET | `/readyz` |
+| GET | `/metrics` (operator token) |
 
 ## Write a WebAssembly guest
 
@@ -476,6 +483,92 @@ wat2wasm examples/batch/batch.wat -o examples/batch/batch.wasm
 
 Guest input must be immutable, and all required mutable state must be serialisable. Host imports, native sockets, external subprocesses and arbitrary third-party effects are not supported by the current ABI.
 
+## Durable storage
+
+The coordinator uses [modernc.org/sqlite](https://pkg.go.dev/modernc.org/sqlite) with SQLite WAL, FULL synchronous writes, foreign keys and transactional ownership changes. Payloads are stored separately as immutable SHA-256-addressed files.
+
+```text
+data/
+  metadata.sqlite        job, module, alias and checkpoint metadata
+  blobs/                 immutable module, input, state and result files
+  credentials.sqlite     issued and revoked JWT identifiers
+  auth.key               private JWT signing key
+  managed-tls/           optional private CA and server certificate
+```
+
+A blob is bounded, written to a temporary file, synchronised, renamed and the directory synchronised before the SQLite transaction references it. A failed transaction can leave an orphan blob, but not a committed reference to an incomplete write. Restore validates checkpoint envelope version, digest, size and association with the module/input. Ownership, checkpoint sequence and handoff generation update together in one transaction.
+
+A version-zero database automatically imports an existing legacy state.json in one transaction. The old file is retained as a backup; never delete the new database to roll back. Legacy imports preserve the latest committed state, not unrecorded historical checkpoints. The producing generation for imported checkpoints is inferred from the saved job generation. Nodes re-register after startup.
+
+The coordinator retains checkpoints until explicitly pruned. Stop it before running garbage collection:
+
+```sh
+parallax storage verify --data data
+parallax storage gc --data data --retain 10
+parallax storage verify --data data
+```
+
+GC keeps the latest recoverable checkpoint for every job and all referenced module/input/result blobs. It removes older checkpoint records and unreachable files after committing metadata changes. The verify command runs SQLite integrity_check and validates all referenced module, input, checkpoint and result blobs. Back up the whole data directory with the coordinator and certificate/token writers stopped. The SQLite files, blob directory, signing key and credential database belong to the same deployment. Restoring an old credential database can restore old revocation state, so revoke/reissue credentials when recovering from an obsolete backup.
+
+Readiness checks verify metadata access and blob-directory presence. Operator-authenticated Prometheus metrics expose job counts by status, retained checkpoint count, and active worker count.
+
+## Credential management
+
+Issue and inspect tokens on the coordinator host:
+
+```sh
+parallax token --data data --role worker --subject sydney --ttl 168h
+parallax token list --data data
+parallax token revoke --data data --id CREDENTIAL_ID
+```
+
+List returns identity, expiration and revocation metadata, not bearer tokens. The active credential ID is also visible through whoami. Tokens minted before the upgrade can be revoked by their ID even though their issuance was not recorded. A revoked token is rejected on subsequent authentication attempts, including after coordinator restart. In-flight operations already authenticated may finish; a worker's last heartbeat expires normally before recovery. A replacement token for the same identity is independent.
+
+## Certificate management
+
+For a private cluster, initialise an internal CA and a 90-day server certificate:
+
+```sh
+parallax cert init --data data --hosts localhost,127.0.0.1,runtime.example.com
+parallax coordinator --data data --listen 0.0.0.0:8443 --managed-tls
+```
+
+Securely distribute only data/managed-tls/ca.crt to clients and workers, never the CA private key. Set SSL_CERT_FILE to the trusted CA on hosts that do not already trust it.
+
+```sh
+parallax cert status --data data
+parallax cert renew --data data
+```
+
+The coordinator checks renewal hourly, renews when less than 30 days remain, and hot-reloads the leaf certificate. Manual renewal preserves the existing trusted CA and DNS/IP SANs unless replacement hosts are explicitly supplied. The private CA lasts five years; replacing the CA requires distributing new trust. Managed private certificates are not publicly trusted.
+
+For a public endpoint, supply certificate files using --tls-cert and --tls-key. The coordinator reloads updated valid files during TLS handshakes and retains the last valid certificate if a replacement is incomplete. This supports an external certificate manager (for example a Kubernetes Secret provisioner or ACME client); Parallax does not itself request public CA certificates.
+
+## Cross-host validation
+
+The [SSH validation harness](deploy/cross_host.py) launches two separately authenticated workers on distinct authorized SSH hosts, verifies different machine-identity fingerprints, requests migration after a source checkpoint, observes destination progress and verifies the final result. It produces a JSON report. Install the runtime on both Linux hosts and use fresh worker IDs. The hosts must already trust the coordinator certificate, and SSH known-host verification must succeed.
+
+On the coordinator host issue three separate credentials (one operator and two workers) and transfer them into private files on the validation machine:
+
+```sh
+umask 077
+parallax token --data data --role operator --subject validation > operator.token
+parallax token --data data --role worker --subject validation-a > source.token
+parallax token --data data --role worker --subject validation-b > destination.token
+```
+
+```sh
+python3 deploy/cross_host.py \
+  --url https://runtime.example.com:8443 \
+  --operator-token-file operator.token \
+  --source-ssh user@sydney --source-id validation-a --source-token-file source.token \
+  --destination-ssh user@los-angeles --destination-id validation-b --destination-token-file destination.token
+```
+
+For private TLS add --ca PATH on the validation machine and --remote-ca PATH pointing to an installed CA file on both SSH hosts. The harness uses noninteractive key-based SSH, requires GNU timeout and /etc/machine-id, and terminates workers it launched. Use disposable worker IDs and revoke the three credentials after the test.
+
+Local end-to-end tests have verified the migration protocol, TLS renewal, durable token revocation and restart. An independent-host report has not yet been produced. Machine identity fingerprints are environment evidence, not cryptographic proof of distinct physical hardware.
+
 ## Project status
 
 ### Verified migration results
@@ -488,7 +581,7 @@ Guest input must be immutable, and all required mutable state must be serialisab
 | Python | 20 | 2 | 2,001,000 |
 | TypeScript with JWT authentication | 50 | 2 | 12,502,500 |
 
-All five workloads completed with the expected sum after a handoff between two local worker processes. The authenticated CLI and masked login were additionally tested against a TLS-enabled coordinator. These are correctness demonstrations, not performance benchmarks or separate physical-host validation.
+All five workloads completed with the expected sum after a handoff between two local worker processes. The authenticated CLI and masked login were additionally tested against a TLS-enabled coordinator. The new SQLite store was verified with failed database writes, failed blob writes, corrupt blobs, legacy import, restart and garbage collection. A live managed TLS renewal, a 200-checkpoint migration and revocation surviving coordinator restart also passed. These are correctness demonstrations, not performance benchmarks or separate physical-host validation.
 
 ### Development milestones
 
@@ -498,15 +591,14 @@ All five workloads completed with the expected sum after a handoff between two l
 
 ### Remaining work
 
-- Transactional SQLite metadata and independent durable checkpoint blobs.
 - Prepare/commit/activate migration protocol and stronger destination readiness validation.
 - Automatic capacity-aware scheduling and fault-injection testing.
-- Cross-host validation, credential revocation and certificate management.
+- Independently hosted validation runs, automatic JWT renewal, signing-key and CA rotation, and publicly trusted certificate provisioning.
 - Native interpreter sandboxing and dependency packaging.
 
 Docker Compose and Kubernetes manifests include authenticated migration smoke tests in CI; the Cloudflare gateway can be bundled with Wrangler. These integrations are not proof of production cluster operation.
 
-The current single coordinator is authoritative and persists state using atomically replaced JSON. The runtime does not yet support arbitrary process snapshots, automatic relocation, or untrusted native guests. See [plan.md](plan.md) for the full roadmap.
+The current single coordinator is authoritative and persists transactional metadata in SQLite with immutable content-addressed blobs. The runtime does not yet support arbitrary process snapshots, automatic relocation, or untrusted native guests. See [plan.md](plan.md) for the full roadmap.
 
 ## Development
 
