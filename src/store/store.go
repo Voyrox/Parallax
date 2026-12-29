@@ -129,10 +129,11 @@ func validID(id string) bool {
 }
 
 func (s *Store) Deploy(m core.Module) (core.Module, error) {
-	if !validID(m.Name) || len(m.Code) == 0 || len(m.Code) > core.MaxModule {
+	if !validID(m.Name) || !core.ValidLanguage(m.Language) || len(m.Code) == 0 || len(m.Code) > core.MaxModule {
 		return core.Module{}, ErrInvalid
 	}
-	m.Digest = core.Digest(m.Code)
+	m.Language = core.Language(m.Language)
+	m.Digest = core.ModuleDigest(m.Language, m.Code)
 	err := s.mutate(func(d *state) error {
 		d.Modules[m.Digest] = m
 		d.Names[m.Name] = m.Digest
@@ -143,11 +144,23 @@ func (s *Store) Deploy(m core.Module) (core.Module, error) {
 }
 
 func (s *Store) Register(id string) error {
+	return s.RegisterLanguages(id, nil)
+}
+
+func (s *Store) RegisterLanguages(id string, languages []string) error {
 	if !validID(id) {
 		return ErrInvalid
 	}
+	for _, language := range languages {
+		if language == "" || !core.ValidLanguage(language) {
+			return ErrInvalid
+		}
+	}
+	if len(languages) > 4 {
+		return ErrInvalid
+	}
 	s.mu.Lock()
-	s.data.Nodes[id] = core.Node{ID: id, LastSeen: time.Now().UTC()}
+	s.data.Nodes[id] = core.Node{ID: id, LastSeen: time.Now().UTC(), Languages: append([]string(nil), languages...)}
 	s.mu.Unlock()
 	return nil
 }
@@ -155,6 +168,10 @@ func (s *Store) Register(id string) error {
 func available(d *state, id string) bool {
 	n, ok := d.Nodes[id]
 	return ok && time.Since(n.LastSeen) < 30*time.Second
+}
+
+func eligible(d *state, id, language string) bool {
+	return available(d, id) && core.Supports(d.Nodes[id].Languages, language)
 }
 
 func (s *Store) Nodes() []core.Node {
@@ -178,8 +195,12 @@ func (s *Store) Submit(req core.SubmitRequest) (core.Job, error) {
 		if name, ok := d.Names[digest]; ok {
 			digest = name
 		}
-		if _, ok := d.Modules[digest]; !ok {
+		module, ok := d.Modules[digest]
+		if !ok {
 			return ErrNotFound
+		}
+		if core.Language(module.Language) != core.LanguageWasm && !json.Valid(req.Input) {
+			return fmt.Errorf("%w: script input must be JSON", ErrInvalid)
 		}
 		owner := req.Node
 		if owner == "" {
@@ -190,12 +211,12 @@ func (s *Store) Submit(req core.SubmitRequest) (core.Job, error) {
 				}
 			}
 			for id := range d.Nodes {
-				if available(d, id) && (owner == "" || count[id] < count[owner] || count[id] == count[owner] && id < owner) {
+				if eligible(d, id, module.Language) && (owner == "" || count[id] < count[owner] || count[id] == count[owner] && id < owner) {
 					owner = id
 				}
 			}
 		}
-		if !available(d, owner) {
+		if !eligible(d, owner, module.Language) {
 			return fmt.Errorf("%w: no available worker", ErrConflict)
 		}
 		id := make([]byte, 16)
@@ -237,8 +258,11 @@ func (s *Store) Assignment(node string) (core.Assignment, error) {
 		return core.Assignment{}, ErrNotFound
 	}
 	m, ok := s.data.Modules[best.Module]
-	if !ok || core.Digest(m.Code) != best.Module || core.Digest(best.Input) != best.InputDigest || best.Sequence > 0 && core.Digest(best.State) != best.StateDigest {
+	if !ok || core.ModuleDigest(m.Language, m.Code) != best.Module || core.Digest(best.Input) != best.InputDigest || best.Sequence > 0 && core.Digest(best.State) != best.StateDigest {
 		return core.Assignment{}, errors.New("corrupt checkpoint or module")
+	}
+	if !eligible(&s.data, node, m.Language) {
+		return core.Assignment{}, ErrConflict
 	}
 	return core.Assignment{Job: best, Module: m}, nil
 }
@@ -250,7 +274,7 @@ func (s *Store) Migrate(id, target string) (core.Job, error) {
 		if !ok {
 			return ErrNotFound
 		}
-		if j.Status != core.Running || j.Owner == target || !available(d, target) {
+		if j.Status != core.Running || j.Owner == target || !eligible(d, target, d.Modules[j.Module].Language) {
 			return ErrConflict
 		}
 		if j.Target != "" && j.Target != target {
@@ -271,7 +295,7 @@ func (s *Store) Recover(id, target string) (core.Job, error) {
 		if !ok {
 			return ErrNotFound
 		}
-		if j.Status != core.Running || j.Owner == target || available(d, j.Owner) || !available(d, target) {
+		if j.Status != core.Running || j.Owner == target || available(d, j.Owner) || !eligible(d, target, d.Modules[j.Module].Language) {
 			return ErrConflict
 		}
 		j.Owner = target
@@ -309,7 +333,7 @@ func (s *Store) Commit(id string, req core.CommitRequest) (core.Job, error) {
 				j.Result = req.Result
 			}
 		}
-		if j.Status == core.Running && j.Target != "" && available(d, j.Target) {
+		if j.Status == core.Running && j.Target != "" && eligible(d, j.Target, d.Modules[j.Module].Language) {
 			j.Owner = j.Target
 			j.Generation++
 			j.Target = ""

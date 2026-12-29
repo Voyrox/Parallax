@@ -11,10 +11,13 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"path/filepath"
+	"strings"
 	"time"
 
 	parallax "github.com/Voyrox/Parallax/sdk/go"
 	"github.com/Voyrox/Parallax/src/api"
+	"github.com/Voyrox/Parallax/src/core"
 	"github.com/Voyrox/Parallax/src/store"
 	"github.com/Voyrox/Parallax/src/worker"
 )
@@ -35,12 +38,25 @@ func Execute(ctx context.Context, args []string) error {
 	switch args[0] {
 	case "deploy":
 		if len(args) != 3 {
-			return errors.New("usage: parallax deploy NAME FILE.wasm")
+			return errors.New("usage: parallax deploy NAME FILE.wasm|FILE.js|FILE.ts|FILE.py")
 		}
 		var code []byte
 		code, err = os.ReadFile(args[2])
 		if err == nil {
-			result, err = client.Deploy(ctx, args[1], code)
+			var language string
+			switch strings.ToLower(filepath.Ext(args[2])) {
+			case ".wasm":
+				language = core.LanguageWasm
+			case ".js", ".mjs":
+				language = core.LanguageJavaScript
+			case ".ts", ".mts":
+				language = core.LanguageTypeScript
+			case ".py":
+				language = core.LanguagePython
+			default:
+				return errors.New("unsupported module file extension")
+			}
+			result, err = client.DeployLanguage(ctx, args[1], language, code)
 		}
 	case "run":
 		if len(args) < 3 || len(args) > 4 {
@@ -146,13 +162,14 @@ func runWorker(ctx context.Context, args []string) error {
 	url := fs.String("url", env("PARALLAX_URL", "http://127.0.0.1:8080"), "coordinator URL")
 	interval := fs.Duration("interval", 250*time.Millisecond, "poll interval")
 	timeout := fs.Duration("step-timeout", 2*time.Second, "maximum step time")
+	native := fs.Bool("allow-native-guest", false, "execute trusted JavaScript, TypeScript and Python with worker privileges")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	if *id == "" || *interval <= 0 || *timeout <= 0 || *interval+*timeout >= 15*time.Second {
 		return errors.New("worker requires --id and positive interval + timeout below 15s")
 	}
-	w := worker.Worker{ID: *id, Client: parallax.NewClient(*url), Interval: *interval, StepTimeout: *timeout}
+	w := worker.Worker{ID: *id, Client: parallax.NewClient(*url), Interval: *interval, StepTimeout: *timeout, AllowNativeGuest: *native}
 	slog.Info("worker started", "id", *id)
 	return w.Run(ctx)
 }

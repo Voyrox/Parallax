@@ -1,6 +1,6 @@
 # Parallax — remaining implementation plan
 
-This roadmap starts from the current working cooperative-migration MVP. It contains only unfinished work. See [README.md](README.md) for implemented features, commands and verified migration results.
+This roadmap starts from the current cooperative-migration runtime. It contains only unfinished work. See [README.md](README.md) for implemented features, commands and verified migration results.
 
 ## 1. Versioned checkpoint storage
 
@@ -42,7 +42,7 @@ stateDiagram-v2
 
 - [ ] Add durable migration records with unique IDs, source, destination, expected generation, checkpoint sequence, state, timestamps and error details.
 - [ ] Introduce a quiesce operation that stops source execution at a safe point and holds ownership while the destination prepares.
-- [ ] Implement explicit destination preparation: verify module/input/checkpoint digests, instantiate and restore the Wasm guest, and acknowledge readiness without executing steps.
+- [ ] Implement explicit destination preparation: verify module/input/checkpoint digests, instantiate and restore the appropriate guest runtime, and acknowledge readiness without executing steps.
 - [ ] Commit ownership transfer transactionally only after the prepared acknowledgement; route activation to the new owner using its generation.
 - [ ] Add idempotent request IDs, retries, pre-commit cancellation, timeout handling and post-commit recovery. A lost response must be resolved from durable state, not guessed.
 - [ ] Expose migration status and cancellation through the HTTP API, SDK and CLI. Keep existing endpoint compatibility where practical.
@@ -53,7 +53,9 @@ stateDiagram-v2
 ## 3. Guest ABI and execution resilience
 
 - [ ] Publish `guest/ABI.md` describing exact exports, status codes, pointer/length types, memory ownership, error semantics, version compatibility and determinism requirements.
-- [ ] Add a reusable guest SDK or shim for at least one high-level Wasm-targeting language. Provide a second realistic example with state beyond a counter and accumulator.
+- [ ] Add a reusable compiled-Wasm guest SDK or shim for a high-level language and realistic examples with state beyond a counter and accumulator.
+- [ ] Version the script JSON checkpoint contract and validate guest runtime compatibility across nodes (interpreter and dependency versions).
+- [ ] Define dependency packaging, deterministic execution constraints and optional warm interpreter reuse for script guests.
 - [ ] Expand malformed-module tests: missing or incorrectly typed exports, invalid pointers, oversized checkpoint/result buffers, invalid status and non-cooperative execution timeouts.
 - [ ] Implement a bounded compiled-module cache eviction policy and test recovery after reaching its capacity.
 - [ ] Add global and per-worker concurrency limits and process-level CPU/memory isolation as defence in depth.
@@ -97,7 +99,7 @@ Create `src/scheduler/` and use the hardened migration protocol rather than bypa
 - [ ] Implement per-client resource and submission quotas, rate limits, and total module/input/checkpoint storage limits.
 - [ ] Define trusted publisher/signature policies for modules if needed. A content checksum detects corruption but is not proof of publisher identity.
 - [ ] Validate replay handling and audit ownership changes; avoid leaking job input or checkpoint payloads through logs and public-facing status endpoints.
-- [ ] Harden guest process isolation and document the threat model, especially the trust assumptions about coordinator and workers.
+- [ ] Harden guest process isolation and document the threat model, especially the trust assumptions about coordinator and workers. Isolate native JS/TS/Python with per-guest filesystem, network, CPU and memory restrictions before allowing untrusted scripts.
 - [ ] Handle disk-full conditions, cancellation, heartbeat expiration, worker restart, coordinator shutdown and exhausted capacity safely.
 
 **Acceptance:** unauthenticated or unauthorized clients cannot submit work, impersonate workers or alter ownership; defaults remain safe for local development.
@@ -115,7 +117,7 @@ Create `src/scheduler/` and use the hardened migration protocol rather than bypa
 
 ## 8. Performance evaluation
 
-The existing integration benchmark measures a Wasm step. Extend it into reproducible end-to-end workload and migration measurements on real infrastructure.
+The existing integration benchmark measures a Wasm step. Measure interpreter startup and checkpoint overhead for native JS/TS/Python guests as well. Extend it into reproducible end-to-end workload and migration measurements on real infrastructure.
 
 | Metric | Measurement |
 | --- | --- |

@@ -3,6 +3,7 @@ package core
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"slices"
 	"time"
 )
 
@@ -20,15 +21,24 @@ const (
 	Failed    = "failed"
 )
 
+const (
+	LanguageWasm       = "wasm"
+	LanguageJavaScript = "javascript"
+	LanguageTypeScript = "typescript"
+	LanguagePython     = "python"
+)
+
 type Module struct {
-	Name   string `json:"name"`
-	Digest string `json:"digest"`
-	Code   []byte `json:"code,omitempty"`
+	Language string `json:"language,omitempty"`
+	Name     string `json:"name"`
+	Digest   string `json:"digest"`
+	Code     []byte `json:"code,omitempty"`
 }
 
 type Node struct {
-	ID       string    `json:"id"`
-	LastSeen time.Time `json:"last_seen"`
+	Languages []string  `json:"languages,omitempty"`
+	ID        string    `json:"id"`
+	LastSeen  time.Time `json:"last_seen"`
 }
 
 type Job struct {
@@ -75,4 +85,37 @@ type CommitRequest struct {
 func Digest(data []byte) string {
 	hash := sha256.Sum256(data)
 	return hex.EncodeToString(hash[:])
+}
+
+func Language(language string) string {
+	if language == "" {
+		return LanguageWasm
+	}
+	return language
+}
+
+func ValidLanguage(language string) bool {
+	switch Language(language) {
+	case LanguageWasm, LanguageJavaScript, LanguageTypeScript, LanguagePython:
+		return true
+	}
+	return false
+}
+
+func Supports(languages []string, language string) bool {
+	if len(languages) == 0 {
+		return Language(language) == LanguageWasm
+	}
+	return slices.Contains(languages, Language(language))
+}
+
+func ModuleDigest(language string, code []byte) string {
+	if Language(language) == LanguageWasm {
+		return Digest(code)
+	}
+	h := sha256.New()
+	h.Write([]byte(Language(language)))
+	h.Write([]byte{0})
+	h.Write(code)
+	return hex.EncodeToString(h.Sum(nil))
 }

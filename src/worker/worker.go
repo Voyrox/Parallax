@@ -9,21 +9,30 @@ import (
 
 	parallax "github.com/Voyrox/Parallax/sdk/go"
 	"github.com/Voyrox/Parallax/src/core"
+	"github.com/Voyrox/Parallax/src/script"
 	"github.com/Voyrox/Parallax/src/wasm"
 )
 
 type Worker struct {
-	ID          string
-	Client      *parallax.Client
-	Interval    time.Duration
-	StepTimeout time.Duration
+	AllowNativeGuest bool
+	ID               string
+	Client           *parallax.Client
+	Interval         time.Duration
+	StepTimeout      time.Duration
 }
 
 func (w *Worker) Run(ctx context.Context) error {
 	r := wasm.New(ctx)
 	defer r.Close(context.Background())
+	var scripts *script.Runtime
+	languages := []string{core.LanguageWasm}
+	if w.AllowNativeGuest {
+		scripts = script.New(ctx)
+		languages = append(languages, scripts.Languages()...)
+		slog.Warn("native guests enabled; trusted code only", "languages", languages)
+	}
 	for ctx.Err() == nil {
-		err := w.runStep(ctx, r)
+		err := w.runStep(ctx, r, scripts, languages)
 		if err != nil && ctx.Err() == nil {
 			var apiErr *parallax.APIError
 			if !errors.As(err, &apiErr) || apiErr.Status != http.StatusConflict {
@@ -41,8 +50,8 @@ func (w *Worker) Run(ctx context.Context) error {
 	return nil
 }
 
-func (w *Worker) runStep(ctx context.Context, r *wasm.Runtime) error {
-	if err := w.Client.Register(ctx, w.ID); err != nil {
+func (w *Worker) runStep(ctx context.Context, r *wasm.Runtime, scripts *script.Runtime, languages []string) error {
+	if err := w.Client.RegisterLanguages(ctx, w.ID, languages); err != nil {
 		return err
 	}
 	a, err := w.Client.Assignment(ctx, w.ID)
@@ -50,7 +59,15 @@ func (w *Worker) runStep(ctx context.Context, r *wasm.Runtime) error {
 		return err
 	}
 	step, cancel := context.WithTimeout(ctx, w.StepTimeout)
-	req, err := r.Step(step, *a)
+	var req core.CommitRequest
+	if core.Language(a.Module.Language) == core.LanguageWasm {
+		req, err = r.Step(step, *a)
+	} else if scripts != nil && core.Supports(languages, a.Module.Language) {
+		req, err = scripts.Step(step, *a)
+	} else {
+		cancel()
+		return errors.New("guest language not enabled")
+	}
 	cancel()
 	if ctx.Err() != nil {
 		return ctx.Err()

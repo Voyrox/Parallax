@@ -72,8 +72,12 @@ func (c *Client) request(ctx context.Context, method, path string, input, output
 }
 
 func (c *Client) Deploy(ctx context.Context, name string, code []byte) (core.Module, error) {
+	return c.DeployLanguage(ctx, name, core.LanguageWasm, code)
+}
+
+func (c *Client) DeployLanguage(ctx context.Context, name, language string, code []byte) (core.Module, error) {
 	var out core.Module
-	_, err := c.request(ctx, "POST", "/v1/modules", core.Module{Name: name, Code: code}, &out)
+	_, err := c.request(ctx, "POST", "/v1/modules", core.Module{Name: name, Language: language, Code: code}, &out)
 	return out, err
 }
 
@@ -108,7 +112,11 @@ func (c *Client) Nodes(ctx context.Context) ([]core.Node, error) {
 }
 
 func (c *Client) Register(ctx context.Context, node string) error {
-	_, err := c.request(ctx, "PUT", "/v1/nodes/"+url.PathEscape(node), nil, nil)
+	return c.RegisterLanguages(ctx, node, nil)
+}
+
+func (c *Client) RegisterLanguages(ctx context.Context, node string, languages []string) error {
+	_, err := c.request(ctx, "PUT", "/v1/nodes/"+url.PathEscape(node), core.Node{Languages: languages}, nil)
 	return err
 }
 

@@ -131,7 +131,11 @@ func (s *Server) nodes(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) register(w http.ResponseWriter, r *http.Request) {
-	if err := s.store.Register(r.PathValue("node")); err != nil {
+	var node core.Node
+	if r.ContentLength != 0 && !decode(w, r, &node) {
+		return
+	}
+	if err := s.store.RegisterLanguages(r.PathValue("node"), node.Languages); err != nil {
 		failure(w, err)
 		return
 	}
