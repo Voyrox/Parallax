@@ -1,228 +1,159 @@
-# Parallax — implementation plan
+# Parallax — remaining implementation plan
 
-## Current implementation
+This roadmap starts from the current working cooperative-migration MVP. It contains only unfinished work. See [README.md](README.md) for implemented features, commands and verified migration results.
 
-The first milestone is implemented: a Go CLI, coordinator, worker, HTTP client SDK, wazero runtime, cooperative guest ABI, durable checkpoint and ownership records, manual safe-point migration, explicit recovery of an expired owner, and tests. The executable provides coordinator and worker subcommands rather than separate daemons. Code lives under `src/`.
+## 1. Versioned checkpoint storage
 
-The current architecture uses atomic JSON replacement and a Linux directory lock rather than SQLite; checkpoints and module bytes live in authoritative coordinator state. Workers fetch assignments and restore a fresh instance on each bounded step. This deliberately small protocol transfers ownership atomically with the next completed checkpoint; it does not yet pre-stage a destination or have distinct migration records. No autonomous migration, mTLS, public tenant support, or replicated coordinator is implemented. Treat the remaining sections as a roadmap; interfaces may evolve to match the running implementation.
+Replace whole-state JSON persistence with transactional metadata and independent immutable checkpoint/module blobs. Preserve the current ownership-generation and checkpoint-sequence invariants.
 
-## 0. Project objective and constraints
+- [ ] Define a versioned checkpoint envelope: job ID, module SHA-256, input SHA-256, guest ABI and state schema versions, producing generation, sequence, size, checksum and creation time.
+- [ ] Introduce storage interfaces under `src/store/` for job metadata and checkpoint/module blobs. Keep the existing coordinator-facing behavior stable.
+- [ ] Choose a maintained SQLite driver, create schema migrations and implement transactional job and ownership updates.
+- [ ] Implement independent content-addressed blob storage with bounded, streaming reads/writes, temporary files, fsync, rename and directory fsync. Publish metadata only after the blob is durable.
+- [ ] Add retention and garbage collection for checkpoints, orphaned files and unreferenced module/input blobs. Preserve the latest recoverable checkpoint.
+- [ ] Add a migration/import path from the existing JSON store, or explicitly document and enforce a clean-store upgrade policy.
 
-Build a real, self-hosted Go runtime that transfers a compatible running workload from one machine to another at a cooperative safe point. Start with a deterministic batch guest, two worker processes and one durable coordinator. Demonstrate a final result identical to uninterrupted execution, with no committed progress duplicated during ownership transfer.
+**Acceptance:** durable checkpoint data survives coordinator restart, a failed database/blob write cannot publish partial data, and incompatible checkpoint versions are rejected.
 
-Do not begin by writing a Wasm interpreter, building a dashboard, cloning a serverless platform or implementing arbitrary instruction-level snapshots. Use wazero for execution. The detailed interfaces below are design targets unless explicitly marked implemented above.
+## 2. Migration protocol hardening
 
-## 1. Bootstrap the repository
+Extend the current safe-point handoff into an explicit prepare/commit/activate protocol. A recent heartbeat by itself must not be treated as proof that the destination can restore a guest.
 
-Create the Go module and executable layout:
+### Proposed additions
 
-```text
-parallax/
-  cmd/
-    parallax/                 # CLI
-    parallaxd/            # worker daemon
-    parallax-coordinator/      # scheduling, job ownership
-  src/
-    wasm/                # wazero host and ABI
-    job/                 # state machine and records
-    checkpoint/          # envelope, verification, storage
-    migration/           # handoff protocol
-    coordinator/         # durable ownership and command API
-    scheduler/           # placement and migration policy
-    worker/              # execution loop, heartbeat
-    transport/           # HTTP server/client and streaming
-    storage/             # SQLite transactions
-    observability/       # metrics and structured logs
-  sdk/go/                # public Go client
-  guest/                 # ABI spec and guest shim
-  examples/batch/        # deterministic checkpoint-aware guest
-  integration/
-  benchmarks/
-  docs/
-  go.mod
-  README.md
-  plan.md
+```mermaid
+stateDiagram-v2
+    [*] --> Requested
+    Requested --> Quiescing
+    Quiescing --> Checkpointed
+    Checkpointed --> Preparing
+    Preparing --> Prepared
+    Prepared --> Committed
+    Committed --> Activated
+    Activated --> Completed
+    Requested --> Aborted
+    Quiescing --> Aborted
+    Checkpointed --> Aborted
+    Preparing --> Aborted
+    Prepared --> Aborted
+    Committed --> RecoveryRequired
+    Activated --> RecoveryRequired
 ```
 
-- [ ] Initialise with `go mod init github.com/Voyrox/Parallax`; pin a supported Go version and module dependencies.
-- [ ] Use standard library net/http, context, log/slog, crypto/sha256 and testing initially. Add wazero, and choose a maintained SQLite driver.
-- [ ] Set up CI: gofmt check, go vet ./..., go test ./..., go test -race ./... on Linux.
-- [ ] Separate daemon commands from core packages; keep the Go client as the supported public API and treat packages under src/ as implementation details (Go does not enforce package privacy for src/).
-- [ ] Document config, data directories, bind addresses and timeouts. Default to loopback until authentication is implemented.
+- [ ] Add durable migration records with unique IDs, source, destination, expected generation, checkpoint sequence, state, timestamps and error details.
+- [ ] Introduce a quiesce operation that stops source execution at a safe point and holds ownership while the destination prepares.
+- [ ] Implement explicit destination preparation: verify module/input/checkpoint digests, instantiate and restore the Wasm guest, and acknowledge readiness without executing steps.
+- [ ] Commit ownership transfer transactionally only after the prepared acknowledgement; route activation to the new owner using its generation.
+- [ ] Add idempotent request IDs, retries, pre-commit cancellation, timeout handling and post-commit recovery. A lost response must be resolved from durable state, not guessed.
+- [ ] Expose migration status and cancellation through the HTTP API, SDK and CLI. Keep existing endpoint compatibility where practical.
+- [ ] Improve worker draining and graceful shutdown so a healthy source can relinquish its jobs safely during maintenance.
 
-Acceptance: three commands build, tests run in CI, no service needs cloud infrastructure.
+**Acceptance:** an incompatible or unavailable target cannot take ownership. A pre-commit failure allows a verified source to resume; a post-commit failure requires fenced recovery rather than reverting ownership.
 
-## 2. Freeze the guest ABI before implementing migration
+## 3. Guest ABI and execution resilience
 
-Design this as a state machine, not a magical memory snapshot. A guest computes one bounded unit of work, returns a status and exports a state blob; its call stack has unwound at the checkpoint boundary.
+- [ ] Publish `guest/ABI.md` describing exact exports, status codes, pointer/length types, memory ownership, error semantics, version compatibility and determinism requirements.
+- [ ] Add a reusable guest SDK or shim for at least one high-level Wasm-targeting language. Provide a second realistic example with state beyond a counter and accumulator.
+- [ ] Expand malformed-module tests: missing or incorrectly typed exports, invalid pointers, oversized checkpoint/result buffers, invalid status and non-cooperative execution timeouts.
+- [ ] Implement a bounded compiled-module cache eviction policy and test recovery after reaching its capacity.
+- [ ] Add global and per-worker concurrency limits and process-level CPU/memory isolation as defence in depth.
+- [ ] Investigate optional warm instance reuse between checkpoints without weakening the ability to restore on a different node.
 
-Proposed core Wasm exports using i32 values and a linear-memory buffer ABI:
+**Acceptance:** incompatible or malicious guest inputs fail safely, capacity exhaustion is bounded, and supported SDK guests preserve equivalent results across checkpoints.
 
-| Export | Signature | Contract |
-|---|---|---|
-| memory | Wasm memory | Guest buffers validated by host |
-| alloc | (size i32) -> ptr i32 | Allocate guest memory |
-| dealloc | (ptr i32, size i32) -> void | Release a host-requested buffer |
-| init | (ptr i32, len i32) -> status i32 | Initialise with immutable job input |
-| step | () -> status i32 | Execute bounded work, yield or finish |
-| state_size | () -> size i32 | Size of serialised logical state |
-| save | (ptr i32, cap i32) -> len i32 | Copy state into a host-allocated guest buffer; must not mutate logical progress |
-| restore | (ptr i32, len i32) -> status i32 | Reconstruct guest state on a fresh instance |
-| result_size | () -> size i32 | Size of final result when complete |
-| result | (ptr i32, cap i32) -> len i32 | Copy final result |
+## 4. Resource-aware scheduling
 
-Define enum values, errors, max size, ABI version, memory bounds, allocation ownership and guest determinism assumptions in guest/ABI.md. Guest must encode all necessary mutable state, version its schema and avoid storing process-local pointers in checkpoint bytes. No sockets, threads, direct filesystem access or native subprocesses in v1.
+Create `src/scheduler/` and use the hardened migration protocol rather than bypassing it. Initial placement currently uses assigned-job counts; capacity-aware decisions and autonomous migration remain unfinished.
 
-- [ ] Implement tiny guest in a Wasm-targeting language (e.g. TinyGo) that iterates over a fixed set of values, stores cursor + accumulator, and yields every batch.
-- [ ] Verify toolchain and actual exported signatures; commit guest source and reproducible build instructions, optionally a generated fixture.
-- [ ] Add malformed exports, buffer bounds, oversized state and invalid status tests.
+- [ ] Extend heartbeats with worker CPU/memory availability, active and queued work, resource limits and telemetry timestamp.
+- [ ] Record per-job progress rate, checkpoint duration/size, transfer bandwidth, restoration latency and estimated remaining work.
+- [ ] Implement configurable round-robin and capacity-aware placement policies as comparison baselines.
+- [ ] Estimate whether a migration is beneficial:
 
-Acceptance: uninterrupted result equals fresh-instance restore + completion at every tested step boundary.
+  `benefit = expected source completion time - expected destination completion time - migration cost`
 
-## 3. Embed wazero and implement local execution
+  Require positive benefit above a configured margin; defer decisions when telemetry is stale or unreliable.
+- [ ] Implement cooldowns, hysteresis, minimum dwell time, consecutive overload samples, capacity reservations and a migration budget.
+- [ ] Add autonomous scheduling and trigger migrations through the same authoritative API/state machine as manual requests.
+- [ ] Exercise the policy under load, network latency, packet loss and changing availability. Verify that jobs do not repeatedly migrate between workers.
 
-- [ ] Build Runtime type wrapping wazero.Runtime, compile cache and module instantiation. Reuse compiled modules by content digest; isolate jobs in separate module instances.
-- [ ] Implement Load, NewInstance, Init, Step, Snapshot, Restore, Result, Close with explicit errors and context deadlines.
-- [ ] Pass input/state through checked guest-memory access; copy bytes out immediately before the guest mutates memory. Validate every offset and length; reject integer overflow.
-- [ ] Limit memory pages, module/input size, checkpoint size and concurrent jobs. Use supported wazero context cancellation configuration to terminate non-cooperative calls; a terminated call is not a safe checkpoint.
-- [ ] Only expose minimum host functions needed for this ABI. Avoid automatically granting WASI filesystem/network capabilities; restrict guest I/O in v1.
-- [ ] Keep state transitions per job serialized; cancel gracefully between steps. Run untrusted-workload hardening later and enforce process-level limits if needed.
+**Acceptance:** automatic relocation is demonstrably beneficial in a reproducible workload and remains stable when capacities fluctuate.
 
-Acceptance: deterministic jobs execute, timeouts terminate a runaway guest, limits and malformed ABI inputs fail safely. go test -race passes.
+## 5. Observability and developer experience
 
-## 4. Persistent jobs and checkpoints
+- [ ] Add `GET /readyz` and Prometheus-compatible `GET /metrics` endpoints to the coordinator and appropriate worker metrics.
+- [ ] Report active jobs, checkpoint counts/bytes/latency, migration duration/outcomes, fenced commit errors, worker availability and scheduler decisions.
+- [ ] Record structured migration events with request IDs, job IDs and ownership generations.
+- [ ] Document all API requests, response codes, body limits, retries and failure behavior in `docs/API.md`.
+- [ ] Add a standalone Go backend example that submits work, polls results, decodes the binary result and handles migration status.
+- [ ] Add explicit configuration for resource limits, storage, scheduling thresholds, timeouts and authentication. Preserve sensible local defaults.
 
-Define immutable module SHA-256 digest, input digest, JobID, NodeID, ownership generation, checkpoint sequence, ABI/state schema version and job status. State machine:
+**Acceptance:** operators can identify the active owner, migration state and reason for a failed placement without inspecting internal state files.
 
-```text
-queued -> running -> quiescing -> checkpointed -> transferring
-       -> prepared -> running (new owner) -> completed
-                       \
-                        -> failed / recovery required
-```
+## 6. Authentication and operational security
 
-Store checkpoint payload and envelope (version, job ID, module/input digests, schema version, generation, sequence, payload size, SHA-256, created time). Generation may change on transfer; checkpoint records the generation that produced it.
+- [ ] Add TLS and authenticated worker identities (mTLS or scoped credentials), and enforce authorization for module upload, job submission, inspection, migration and recovery.
+- [ ] Prevent arbitrary workers from registering as another node or accessing another worker's assignment and commit routes; bind identity to requests rather than trusting body fields.
+- [ ] Implement per-client resource and submission quotas, rate limits, and total module/input/checkpoint storage limits.
+- [ ] Define trusted publisher/signature policies for modules if needed. A content checksum detects corruption but is not proof of publisher identity.
+- [ ] Validate replay handling and audit ownership changes; avoid leaking job input or checkpoint payloads through logs and public-facing status endpoints.
+- [ ] Harden guest process isolation and document the threat model, especially the trust assumptions about coordinator and workers.
+- [ ] Handle disk-full conditions, cancellation, heartbeat expiration, worker restart, coordinator shutdown and exhausted capacity safely.
 
-- [ ] Implement atomic local blob writes using temporary file, fsync, rename and directory fsync; persist metadata only after the blob is durable. Clean orphaned blobs on startup; never expose a partial checkpoint.
-- [ ] Track latest committed checkpoint monotonically by sequence. Reject stale generations, corrupted payloads and module/schema mismatches.
-- [ ] Store modules by content hash and input blobs durably. Verify digests before restoring.
-- [ ] Define CheckpointStore interface (Put/Get/List/Delete) and use local durable storage first; coordinator-backed shared storage or replicated copy is needed for recovery after source disk loss.
-- [ ] Add SQLite migrations, transactions and recovery tests. Reconstruct work from durable metadata after daemon restart.
+**Acceptance:** unauthenticated or unauthorized clients cannot submit work, impersonate workers or alter ownership; defaults remain safe for local development.
 
-Acceptance: kill the worker after a persisted checkpoint; restart with module, original input and checkpoint; continue to the same final result. Corrupt checkpoints rejected.
+## 7. Reliability testing across hosts
 
-## 5. Control plane, daemon, CLI and client
+- [ ] Extend fault-injection tests to each migration transition: dropped acknowledgement, duplicated request, expired heartbeat, corrupt transfer, source crash, destination crash, coordinator restart and network partition.
+- [ ] Test atomic storage boundaries with failed writes, interrupted blob uploads and orphan cleanup.
+- [ ] Verify stale ownership generations cannot publish a result or advance a checkpoint after recovery, including delayed or replayed requests.
+- [ ] Run integration tests with two independent Linux hosts and different architectures where available. The existing validated demonstration uses separate local processes.
+- [ ] Test network degradation using controlled latency/loss; record how long recovery takes under intermittent communication.
+- [ ] Document the failure matrix and known limits; distinguish at-least-once computation from fenced committed progress.
 
-Build an HTTP/JSON control plane with stable /v1 routes. Bind locally by default. Use opaque IDs and structured error responses. Do not expose workload submission publicly until auth and isolation are reviewed.
+**Acceptance:** each tested failure either recovers to the correct final result or terminates explicitly without duplicate authorised completion.
 
-| Route | Meaning |
-|---|---|
-| POST /v1/modules | Upload Wasm bytes + name; return digest |
-| POST /v1/jobs | Submit immutable module digest + input; return job ID |
-| GET /v1/jobs/{id} | Status, progress, owner, generation |
-| POST /v1/jobs/{id}/migrations | Request destination; return migration ID (202) |
-| GET /v1/migrations/{id} | Durable migration progress/result |
-| GET /v1/nodes | Registered workers, capacity and heartbeat |
-| GET /healthz | Process health |
-| GET /readyz | Can accept relevant traffic |
-| GET /metrics | Prometheus metrics |
+## 8. Performance evaluation
 
-Internal endpoints: node register/heartbeat, assignment polling, checkpoint upload/download, prepare/ack, ownership query, commit/progress. Specify request schema, size limits, context deadlines, retryable status codes and idempotency keys in docs/API.md.
+The existing integration benchmark measures a Wasm step. Extend it into reproducible end-to-end workload and migration measurements on real infrastructure.
 
-- [ ] Coordinator keeps authoritative job/ownership records in SQLite; all mutations in transactions.
-- [ ] Worker heartbeats report capacity, active job IDs, current generations and queue depth; status information is advisory.
-- [ ] CLI wraps API: deploy, run, jobs inspect/migrate, nodes list. Use clear non-zero errors.
-- [ ] Build sdk/go with NewClient, Submit, Job, Migrate, Migration and context-aware calls. Migration is asynchronous; a request acknowledgement is not success.
-- [ ] Add application example that submits a batch job using Go or curl; the application may run outside the cluster.
+| Metric | Measurement |
+| --- | --- |
+| Migration downtime | Source final safe-point pause to destination first resumed step |
+| Checkpoint overhead | Serialization time, durable write latency and checkpoint bytes |
+| Network overhead | Module/input/checkpoint transfer time and total bytes |
+| Recovery latency | Failure detection to resumed valid owner |
+| Runtime overhead | Execution with checkpointing compared with uninterrupted execution |
+| Throughput | Completed jobs per second |
+| Completion latency | p50, p95 and p99 job completion times |
+| Scheduler effectiveness | Completion time, migrations and wasted work compared with baseline |
 
-Acceptance: two locally started worker processes register; client uploads a real module, submits a job and retrieves a result.
+- [ ] Add baselines for uninterrupted execution, relocation by restarting from zero, local restore and cross-node migration.
+- [ ] Compare manual, round-robin and capacity-aware policies across controlled load scenarios.
+- [ ] Vary guest workload, checkpoint interval, checkpoint size, CPU pressure, node count and network conditions.
+- [ ] Publish benchmark scripts, raw data, environment configuration, repetitions, uncertainty and conclusions. Report negative results and migration overhead honestly.
 
-## 6. Cross-node migration protocol (core contribution)
+**Acceptance:** benchmark results reproduce on a documented setup and establish where migration offers a meaningful benefit over restarting.
 
-Use one durable coordinator as the ownership authority for v1. Do not rely on timeouts, heartbeat loss or a source ACK alone to establish a new owner. A monotonically increasing generation fences stale owners at commit time.
+## 9. Deployment and release
 
-Protocol (every command carries a migration ID and expected generation):
-1. Request: coordinator verifies source owner, target availability and no in-flight migration; persist request and prevent conflicting ownership changes.
-2. Quiesce: source reaches the next safe point, stops scheduling steps, persists a final checkpoint and reports its sequence/digest. Source remains paused. A timeout before quiesce aborts; do not take a mid-call snapshot.
-3. Transfer: stream the immutable module, input and checkpoint to durable shared/coordinator storage or destination; verify digests and bounds. Keep a recoverable authoritative copy before declaring prepare complete.
-4. Prepare: target instantiates a fresh module, restores the state and validates readiness, but executes no steps and commits no effects. Persist prepared acknowledgement.
-5. Commit: coordinator transaction conditionally updates owner, increments generation, records checkpoint and marks migration committed. This is the point of no return; source generation is stale.
-6. Activate: destination checks durable ownership/generation and begins bounded execution. Source closes its paused instance only once ownership transfer is known. Retry lost acknowledgements idempotently.
-7. Cleanup: remove only obsolete staging blobs after retention; keep a recoverable latest checkpoint.
+- [ ] Package coordinator/worker binaries with documented systemd and container deployment examples.
+- [ ] Provide sample configuration for two independently hosted nodes, authenticated communication and durable storage.
+- [ ] Add an upgrade/backup/restore procedure and release workflow with reproducible build artifacts.
+- [ ] Publish a release-gate checklist covering guest compatibility, fault recovery, security limitations, migration correctness and benchmark reproducibility.
 
-Failure policy:
-- Transfer fails / destination rejects before commit: discard target staging; resume source only after coordinator records abort and confirms old ownership.
-- Target crashes after commit: source cannot simply resume. Recover from durable checkpoint with a newly issued generation and verified authority; retried work since the last checkpoint may repeat.
-- Source crashes before final checkpoint: use prior durable checkpoint, with possible lost uncommitted progress. If none exists, restart or fail explicitly.
-- Coordinator unreachable: no new ownership changes and no protected effect commits. Workers pause at boundaries; recovery queries the durable record.
-- Commit response lost: read migration state; never guess whether ownership changed.
-- Network split: stale executions may still compute locally, but every result/progress/effect commit must validate current generation in the authoritative transaction or a sink that enforces fencing.
+## Deferred research
 
-Define safety invariants: at most one authorised generation for committing a job; checkpoint sequence cannot move backwards; a target cannot activate before durable commit; a stale generation cannot publish results. This does not guarantee exactly-once arbitrary third-party API calls. For v1 use pure computations plus fenced result commits; later add idempotency keys/outbox or transactional integrations.
+These are not required for the next release: transparent instruction-level Wasm migration; native/JIT stack transfer; migration of open sockets or arbitrary external side effects; replicated consensus-based coordinator; public multi-tenant hosting; dashboard; and Kubernetes integration.
 
-- [ ] Implement migration state machine and durable transitions first; unit-test invalid transitions.
-- [ ] Build binary streaming transfer with temp files, bounded bodies, SHA-256 and retry-safe IDs.
-- [ ] Implement prepare/commit/activate and ownership fencing, including cancellation and idempotency.
-- [ ] Add fault injection at every transition: dropped reply, duplicate message, corrupted blob, source/target/coordinator crash, timeout, restart, partition.
-- [ ] Run integration using two OS processes with separate data directories, then two real hosts.
+Preserve cooperative safe-point semantics and fenced commits until the broader capabilities have their own tested correctness model. Arbitrary third-party effects require idempotency or transactional integration; the runtime does not guarantee exactly-once execution.
 
-Acceptance: a running batch job migrates at a non-zero cursor, source stops authorised commits, destination completes correctly, and all tested crash boundaries recover or fail explicitly without duplicate authorised completion.
+## Implementation order
 
-## 7. Automatic placement and migration
+1. Versioned checkpoint storage and durable migration protocol.
+2. ABI resilience and fault injection.
+3. Telemetry and resource-aware automatic scheduling.
+4. Authentication and operational hardening before remotely exposed deployment.
+5. Cross-host validation, benchmark evaluation and release packaging.
 
-Keep manual migration first. Add automatic decisions only after the protocol passes failure tests.
-
-- [ ] Record CPU utilisation, memory availability, queue depth, active jobs, checkpoint size, checkpoint duration, transfer bandwidth and estimated remaining work.
-- [ ] Implement baseline round-robin and capacity-aware placement; use observed behaviour, not just CPU percentage.
-- [ ] Estimate benefit: predicted completion time on source minus predicted completion time on target and the pause/transfer/restore cost. Migrate only if expected gain exceeds a configurable margin.
-- [ ] Add hysteresis, cooldown, minimum dwell time, consecutive overload samples, stale telemetry rejection, capacity reservation and a migration budget to prevent thrashing.
-- [ ] Use simulated policy tests for decision logic; validate it with real workloads and Linux network shaping. Never migrate tasks lacking compatible checkpoints.
-
-Acceptance: under induced load, the policy makes a justified placement decision and does not ping-pong jobs. Compare with no migration and manual migration.
-
-## 8. Security and operational hardening
-
-- [ ] TLS/mTLS or authenticated control plane and per-node identity, authorisation for submit/inspect/migrate, tenant scoping if introduced.
-- [ ] Immutable module digest validation; restrict module upload, inputs, checkpoints, logs and result sizes. Content hashes detect corruption, not publisher identity; add signed modules if necessary.
-- [ ] Audit ownership transfers and reject replayed or conflicting control commands; use stable request IDs.
-- [ ] Sandbox guest capabilities; no arbitrary host I/O. Add Linux process-level memory/CPU limits as defence in depth.
-- [ ] Handle disk full, quota exhaustion, cancellation, worker draining and shutdown.
-- [ ] State documented trust boundaries: a malicious worker or compromised coordinator is outside the v1 threat model; no claims of production-grade isolation.
-- [ ] Package binaries, example configuration and systemd or containers only after integration tests pass.
-
-## 9. Benchmarks and demonstration
-
-Measure real executions, not solely simulation. Record hardware, Go/runtime versions, module size, workload, repetitions and network conditions.
-
-| Metric | How to measure |
-|---|---|
-| Migration downtime | Time from source final safe-point pause to destination first resumed step |
-| Checkpoint size/latency | Serialized bytes and elapsed durable write |
-| Transfer latency | Verified blob transfer time, including retries |
-| Recovery time | Failure detection to resumed valid owner |
-| Runtime overhead | Same workload without/with periodic checkpoints |
-| Throughput / latency | Jobs per second and p50/p95/p99 completion times |
-| Correctness | Result digest and progress sequence vs uninterrupted run |
-| Policy effectiveness | Completion time, migration count, network bytes vs baseline |
-
-- [ ] Baselines: uninterrupted execution, restart-from-zero on relocation, local checkpoint/restore, cross-node handoff.
-- [ ] Vary step interval, checkpoint size, CPU pressure, worker count, latency and packet loss.
-- [ ] Show trade-off between checkpoint frequency, lost work and overhead; report negative outcomes honestly.
-- [ ] Publish reproducible scripts, raw benchmark data, failure matrix and engineering write-up.
-
-## 10. Release gates and deferred ideas
-
-MVP is complete when a developer can deploy a real compatible module, submit a non-trivial job via API, observe progress, manually migrate it between two hosts, and verify identical output and fenced completion. Automatic scheduling is a second milestone.
-
-Defer: arbitrary transparent Wasm call-stack capture, cross-engine native/JIT state transfer, open socket migration, general-purpose HTTP request migration, multi-tenant public cloud, peer-to-peer consensus, replicated coordinator, complex dashboard and Kubernetes integration. Research those only once the cooperative model is demonstrably correct.
-
-## Suggested implementation order
-
-1. ABI and deterministic guest; local step execution.
-2. Checkpoint storage and fresh-instance restore.
-3. Durable coordinator and two worker processes.
-4. Manual safe-point migration and fencing.
-5. Integration fault matrix and benchmarks.
-6. Automatic migration, security and deployment polish.
-
-References: [wazero docs](https://wazero.io/docs/), [Wasm specification](https://webassembly.github.io/spec/core/), [Wasm live migration research](https://doi.org/10.1016/j.sysarc.2025.103532). Verify exact runtime APIs against the pinned version during development.
+References: [wazero documentation](https://wazero.io/docs/), [WebAssembly specification](https://webassembly.github.io/spec/core/), [Wasm live migration research](https://doi.org/10.1016/j.sysarc.2025.103532).
