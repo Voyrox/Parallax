@@ -7,7 +7,7 @@ This roadmap starts from the current cooperative-migration runtime. It contains 
 - [ ] Separate storage interfaces for interchangeable durable backends; the current implementation uses SQLite metadata and local immutable blobs.
 - [ ] Add explicit guest ABI and per-guest state-schema versions to the existing versioned checkpoint envelope.
 - [ ] Add configurable online retention, quotas and deletion policies for retired jobs and modules; current offline GC preserves live references.
-- [ ] Exercise crash/disk-full fault injection at each fsync and commit boundary.
+- [ ] Extend process-exit tests around SQLite commit and SQLite-full retry coverage to physical filesystem-full and power-loss tests around blob fsync, rename and directory sync.
 
 **Acceptance:** a failed write cannot publish partial metadata, incompatible guest state versions fail safely, and interrupted physical writes are tested.
 
@@ -16,7 +16,7 @@ This roadmap starts from the current cooperative-migration runtime. It contains 
 Durable prepare/commit/activate, persistent maintenance drains, bounded graceful worker shutdown, opt-in automatic recovery and retry backoff are implemented. Remaining work focuses on network and process failure coverage.
 
 - [ ] Add runtime compatibility fingerprints.
-- [ ] Extend local HTTP disconnect and lost-message tests to sustained independent-host transport partitions and destination process termination at each handoff phase.
+- [ ] Run the SSH transport partition scenario across independent hosts. Destination process termination at preparation, ownership transfer, activation, and first resumed checkpoint is covered locally.
 
 **Acceptance:** maintenance can drain a worker safely, and failures recover with fenced ownership.
 
@@ -24,7 +24,7 @@ Durable prepare/commit/activate, persistent maintenance drains, bounded graceful
 
 - [ ] Add a reusable compiled-Wasm guest SDK or shim for a high-level language and realistic examples with state beyond a counter and accumulator.
 - [ ] Version the script JSON checkpoint contract and validate guest runtime compatibility across nodes (interpreter and dependency versions).
-- [ ] Define dependency packaging, deterministic execution constraints and optional warm interpreter reuse for script guests.
+- [ ] Validate versioned script dependency archives across different host architectures and specify deterministic execution constraints.
 - [ ] Enforce aggregate cross-worker admission limits and OS-level process-tree CPU, memory, filesystem and network isolation. Per-runtime concurrency, step deadlines, Wasm memory/cache bounds, Node heap and Python address-space limits are implemented.
 - [ ] Investigate optional warm instance reuse between checkpoints without weakening the ability to restore on a different node.
 
@@ -53,12 +53,12 @@ The coordinator supports least-jobs, round-robin and resource-aware placement, o
 
 ## 6. Authentication and operational security
 
-- [ ] Add automatic JWT renewal, signing-key rotation, stronger operator scopes and durable audit records.
-- [ ] Add optional mTLS, automated CA rotation and public ACME certificate provisioning; private leaf renewal and external certificate hot-reload are implemented.
+- [ ] Add stronger operator scopes and durable audit records. Renewable JWT sessions and signing-key rotation are implemented.
+- [ ] Exercise public ACME issuance and renewal against a real DNS name, and add optional mTLS. Managed CA rotation, private leaf renewal and external certificate hot-reload are implemented.
 - [ ] Implement per-client resource and submission quotas, rate limits, and total module/input/checkpoint storage limits.
 - [ ] Define trusted publisher/signature policies for modules if needed. A content checksum detects corruption but is not proof of publisher identity.
 - [ ] Validate replay handling and audit ownership changes; avoid leaking job input or checkpoint payloads through logs and public-facing status endpoints.
-- [ ] Harden guest process isolation and document the threat model, especially the trust assumptions about coordinator and workers. Isolate native JS/TS/Python with per-guest filesystem, network, CPU and memory restrictions before allowing untrusted scripts.
+- [ ] Validate the rootless Podman sandbox on deployment hosts and expand resource-limit tests. Untrusted multi-tenant execution remains outside the release scope.
 - [ ] Expand disk-full, exhausted-capacity and abrupt coordinator shutdown tests; validate recovery under network partitions and concurrent operational failures.
 
 **Acceptance:** credentials can be revoked and rotated without disrupting unrelated nodes, certificate lifecycle is manageable, and quotas and audit logs are enforced.
@@ -68,7 +68,7 @@ The coordinator supports least-jobs, round-robin and resource-aware placement, o
 - [ ] Extend local duplicate-request, expired-heartbeat, corrupt-checkpoint, restart, source-process termination and HTTP dropped-message tests to destination process crashes at each transition and independent-host network partitions.
 - [ ] Extend existing injected write failures and orphan cleanup tests to interrupted physical writes and abrupt power-loss boundaries.
 - [ ] Exercise stale ownership fencing under real network partitions, delayed and replayed requests.
-- [ ] Execute the SSH cross-host validation harness on two independent authorized Linux hosts and different architectures where available; publish the generated report.
+- [ ] Execute the SSH validation suite on independent authorized Linux hosts and different architectures where available; publish the generated report.
 - [ ] Test network degradation using controlled latency/loss; record how long recovery takes under intermittent communication.
 - [ ] Expand the [documented failure matrix](docs/OPERATIONS.md) as independent-host tests are performed.
 
@@ -86,11 +86,11 @@ The [benchmark suite](benchmarks/README.md) includes local Wasm execution/restor
 
 ## 9. Deployment and release
 
-- [ ] Package coordinator/worker binaries with documented systemd and versioned registry releases.
+- [ ] Add documented systemd and versioned registry releases; Linux amd64 and arm64 runtime archives are built and checksummed in CI.
 - [ ] Validate Docker Compose and Kubernetes deployments on independent hosts; add production public certificate provisioning, automatic credential rotation, and a persistent-volume recovery drill.
 - [ ] Add a Kubernetes operator or controller for distinct worker identities, safe draining, scaling and recovery.
 - [ ] Add scoped edge client credentials and rate limits for the Cloudflare Worker gateway; validate against a deployed edge instance.
-- [ ] Exercise the documented backup and restore on a separate host; add versioned upgrade tests and a reproducible release workflow.
+- [ ] Exercise backup and restore on a separate host and automate a versioned upgrade drill. Compose verifies offline volume restore and the single-coordinator upgrade procedure is documented.
 - [ ] Collect the evidence required by [RELEASE.md](RELEASE.md) and validate a versioned release.
 
 ## Deferred research

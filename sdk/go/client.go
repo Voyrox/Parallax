@@ -22,9 +22,14 @@ type Job = core.Job
 type Module = core.Module
 
 type Client struct {
-	base  string
-	token string
-	http  *http.Client
+	base      string
+	token     string
+	http      *http.Client
+	refresh   string
+	trust     *trustFile
+	renewGate chan struct{}
+	access    string
+	expiresAt int64
 }
 
 type APIError struct {
@@ -37,6 +42,16 @@ func (e *APIError) Error() string { return fmt.Sprintf("parallax: %d: %s", e.Sta
 type Option func(*Client)
 
 func WithToken(token string) Option { return func(c *Client) { c.token = token } }
+
+// WithRefreshToken exchanges a session secret for short-lived access tokens.
+// When provided, it takes precedence over a static access token.
+func WithRefreshToken(secret string) Option {
+	return func(c *Client) {
+		c.refresh = secret
+		c.renewGate = make(chan struct{}, 1)
+	}
+}
+
 func NewClient(base string, opts ...Option) *Client {
 	c := &Client{base: strings.TrimRight(base, "/"), http: &http.Client{Timeout: 15 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
 	for _, opt := range opts {
@@ -45,16 +60,29 @@ func NewClient(base string, opts ...Option) *Client {
 	return c
 }
 
+// Connect validates the coordinator origin and uses a static access token.
 func Connect(base, token string) (*Client, error) {
+	return ConnectWithOptions(base, WithToken(token))
+}
+
+// ConnectWithOptions validates the coordinator origin before applying client options.
+func ConnectWithOptions(base string, opts ...Option) (*Client, error) {
+	if err := validateOrigin(base); err != nil {
+		return nil, err
+	}
+	return NewClient(base, opts...), nil
+}
+
+func validateOrigin(base string) error {
 	u, err := url.Parse(base)
 	if err != nil || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Path != "" && u.Path != "/") {
-		return nil, fmt.Errorf("invalid coordinator URL")
+		return fmt.Errorf("invalid coordinator URL")
 	}
 	ip := net.ParseIP(u.Hostname())
 	if u.Scheme != "https" && !(u.Scheme == "http" && (u.Hostname() == "localhost" || (ip != nil && ip.IsLoopback()))) {
-		return nil, fmt.Errorf("remote coordinator requires HTTPS")
+		return fmt.Errorf("remote coordinator requires HTTPS")
 	}
-	return NewClient(base, WithToken(token)), nil
+	return nil
 }
 
 type Identity struct {
@@ -79,6 +107,46 @@ func (c *Client) SubmitJSON(ctx context.Context, module string, input any, node 
 }
 
 func (c *Client) request(ctx context.Context, method, path string, input, output any) (int, error) {
+	token, err := c.accessToken(ctx)
+	if err != nil {
+		return 0, err
+	}
+	return c.send(ctx, method, path, token, input, output)
+}
+
+func (c *Client) accessToken(ctx context.Context) (string, error) {
+	if c.refresh == "" {
+		return c.token, nil
+	}
+	select {
+	case <-ctx.Done():
+		return "", ctx.Err()
+	case c.renewGate <- struct{}{}:
+	}
+	defer func() { <-c.renewGate }()
+	now := time.Now().Unix()
+	if c.expiresAt > now+15 {
+		return c.access, nil
+	}
+	var next struct {
+		Token     string `json:"token"`
+		ExpiresAt int64  `json:"expires_at"`
+	}
+	status, err := c.send(ctx, "POST", "/v1/auth/renew", c.refresh, nil, &next)
+	if err != nil {
+		if ctx.Err() == nil && (status == 0 || status >= 500) && c.expiresAt > time.Now().Unix() {
+			return c.access, nil
+		}
+		return "", err
+	}
+	if next.Token == "" || next.ExpiresAt <= time.Now().Unix() {
+		return "", fmt.Errorf("invalid session renewal response")
+	}
+	c.access, c.expiresAt = next.Token, next.ExpiresAt
+	return c.access, nil
+}
+
+func (c *Client) send(ctx context.Context, method, path, token string, input, output any) (int, error) {
 	var body io.Reader
 	if input != nil {
 		data, err := json.Marshal(input)
@@ -91,16 +159,23 @@ func (c *Client) request(ctx context.Context, method, path string, input, output
 	if err != nil {
 		return 0, err
 	}
-	if c.token != "" {
-		if _, err := Connect(c.base, ""); err != nil {
+	if token != "" {
+		if err := validateOrigin(c.base); err != nil {
 			return 0, err
 		}
-		req.Header.Set("Authorization", "Bearer "+c.token)
+		req.Header.Set("Authorization", "Bearer "+token)
 	}
 	if input != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	resp, err := c.http.Do(req)
+	client := c.http
+	if c.trust != nil && req.URL.Scheme == "https" {
+		client, err = c.trust.client(c.http)
+		if err != nil {
+			return 0, err
+		}
+	}
+	resp, err := client.Do(req)
 	if err != nil {
 		return 0, err
 	}
@@ -109,7 +184,9 @@ func (c *Client) request(ctx context.Context, method, path string, input, output
 		var e struct {
 			Error string `json:"error"`
 		}
-		json.NewDecoder(io.LimitReader(resp.Body, 4096)).Decode(&e)
+		if err := json.NewDecoder(io.LimitReader(resp.Body, 4096)).Decode(&e); err != nil || e.Error == "" {
+			e.Error = http.StatusText(resp.StatusCode)
+		}
 		return resp.StatusCode, &APIError{Status: resp.StatusCode, Message: e.Error}
 	}
 	if output != nil && resp.StatusCode != http.StatusNoContent {
@@ -144,7 +221,11 @@ func (c *Client) DeployFile(ctx context.Context, name, path string) (Module, err
 }
 
 func LanguageForFile(path string) (string, error) {
-	switch strings.ToLower(filepath.Ext(path)) {
+	path = strings.ToLower(path)
+	if strings.HasSuffix(path, ".wasm.zip") {
+		return "", fmt.Errorf("Wasm modules do not support dependency bundles")
+	}
+	switch filepath.Ext(strings.TrimSuffix(path, ".zip")) {
 	case ".wasm":
 		return core.LanguageWasm, nil
 	case ".js", ".mjs":

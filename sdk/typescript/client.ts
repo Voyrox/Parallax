@@ -6,6 +6,10 @@ export type Job = {
     sequence: number;
     status: 'running' | 'completed' | 'failed';
     target?: string;
+    input?: string;
+    input_digest?: string;
+    state?: string;
+    state_digest?: string;
     result?: string;
     error?: string;
 };
@@ -18,7 +22,7 @@ export type Migration = {
     destination: string;
     generation: number;
     sequence: number;
-    state_digest: string;
+    state_digest?: string;
     status: 'requested' | 'preparing' | 'committed' | 'activated' | 'completed' | 'aborted' | 'recovery_required';
     recovery: boolean;
     created_at: string;
@@ -38,7 +42,22 @@ export type Worker = {
     manual_drain?: boolean;
     running_jobs?: number;
     reserved_jobs?: number;
+    languages?: string[];
+    resource_at?: string;
+    resources?: {
+        cpu_percent: number;
+        memory_available: number;
+        memory_total: number;
+        scope: string;
+    };
     last_seen: string;
+};
+
+export type Identity = {
+    role: 'operator' | 'worker' | 'local';
+    sub: string;
+    jti?: string;
+    exp?: number;
 };
 
 export type Module = {
@@ -67,33 +86,64 @@ function encode(bytes: Uint8Array) {
     return btoa(binary);
 }
 
-export function decodeResult<T = unknown>(job: Job): T | undefined {
+/** Decodes the raw result bytes, including binary results from Wasm guests. */
+export function decodeResultBytes(job: Job): Uint8Array | undefined {
     if (job.result === undefined) return undefined;
-    const bytes = Uint8Array.from(atob(job.result), c => c.charCodeAt(0));
-    return JSON.parse(new TextDecoder().decode(bytes)) as T;
+    return Uint8Array.from(atob(job.result), c => c.charCodeAt(0));
+}
+
+/** Decodes a JSON result from a script guest. */
+export function decodeResult<T = unknown>(job: Job): T | undefined {
+    const bytes = decodeResultBytes(job);
+    return bytes === undefined ? undefined : JSON.parse(new TextDecoder().decode(bytes)) as T;
 }
 
 export class Parallax {
     private readonly url: string;
-    private readonly token: string;
+    private token: string;
     private readonly transport: typeof fetch;
+    private readonly refreshToken?: string;
+    private expiresAt = 0;
+    private renewal?: Promise<void>;
 
-    constructor(url: string, token: string, transport: typeof fetch = (...args) => fetch(...args)) {
+    constructor(url: string, token: string, transport: typeof fetch = (...args) => fetch(...args), options: {refreshToken?: string} = {}) {
         const parsed = new URL(url);
         if (parsed.protocol !== 'https:' || parsed.username || parsed.password || parsed.pathname !== '/' || parsed.search || parsed.hash) {
             throw new Error('Parallax requires an HTTPS coordinator origin');
         }
-        if (!token.trim()) throw new Error('Parallax token required');
+        if (!token.trim() && !options.refreshToken) throw new Error('Parallax token required');
         this.url = parsed.origin;
         this.token = token;
         this.transport = transport;
+        this.refreshToken = options.refreshToken;
     }
 
     private async request<T>(method: string, path: string, body?: unknown): Promise<T> {
+        if (this.refreshToken && this.expiresAt <= Date.now() / 1000 + 15) {
+            this.renewal ??= this.renew(this.refreshToken).finally(() => { this.renewal = undefined; });
+            try {
+                await this.renewal;
+            } catch (error) {
+                if (this.expiresAt <= Date.now() / 1000 || (error instanceof APIError && error.status < 500)) throw error;
+            }
+        }
+        return this.send<T>(this.token, method, path, body);
+    }
+
+    private async renew(secret: string) {
+        const access = await this.send<{token: string; expires_at: number}>(secret, 'POST', '/v1/auth/renew');
+        if (!access.token || !Number.isFinite(access.expires_at) || access.expires_at <= Date.now() / 1000) {
+            throw new Error('Invalid session renewal response');
+        }
+        this.token = access.token;
+        this.expiresAt = access.expires_at;
+    }
+
+    private async send<T>(token: string, method: string, path: string, body?: unknown): Promise<T> {
         const response = await this.transport(this.url + path, {
             method,
             headers: {
-                Authorization: 'Bearer ' + this.token,
+                Authorization: 'Bearer ' + token,
                 ...(body === undefined ? {} : {'Content-Type': 'application/json'}),
             },
             body: body === undefined ? undefined : JSON.stringify(body),
@@ -112,9 +162,14 @@ export class Parallax {
     submit(module: string, input: unknown, node?: string) {
         const json = JSON.stringify(input);
         if (json === undefined) throw new Error('Input must be JSON serialisable');
+        return this.submitBytes(module, new TextEncoder().encode(json), node);
+    }
+
+    /** Submits raw guest input without JSON serialization. */
+    submitBytes(module: string, input: Uint8Array, node?: string) {
         return this.request<Job>('POST', '/v1/jobs', {
             module,
-            input: encode(new TextEncoder().encode(json)),
+            input: encode(input),
             ...(node ? {node} : {}),
         });
     }
@@ -133,6 +188,16 @@ export class Parallax {
 
     migration(id: string) {
         return this.request<Migration>('GET', '/v1/jobs/' + encodeURIComponent(id) + '/migration');
+    }
+
+    /** Returns the identity associated with the current credentials. */
+    whoami() {
+        return this.request<Identity>('GET', '/v1/auth/me');
+    }
+
+    /** Lists registered workers and their current status. */
+    nodes() {
+        return this.request<Worker[]>('GET', '/v1/nodes');
     }
 
     node(id: string) {

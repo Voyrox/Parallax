@@ -15,17 +15,18 @@ import (
 )
 
 type Worker struct {
-	AllowNativeGuest bool
-	ID               string
-	Client           *parallax.Client
-	Interval         time.Duration
-	StepTimeout      time.Duration
-	DrainTimeout     time.Duration
-	sampler          telemetry.Sampler
-	WasmMemoryPages  uint32
-	WasmCache        int
-	NodeHeapMB       int
-	PythonMemoryMB   int
+	AllowNativeGuest   bool
+	NativeSandboxImage string
+	ID                 string
+	Client             *parallax.Client
+	Interval           time.Duration
+	StepTimeout        time.Duration
+	DrainTimeout       time.Duration
+	sampler            telemetry.Sampler
+	WasmMemoryPages    uint32
+	WasmCache          int
+	NodeHeapMB         int
+	PythonMemoryMB     int
 }
 
 func (w *Worker) Run(ctx context.Context) error {
@@ -63,7 +64,7 @@ func (w *Worker) Run(ctx context.Context) error {
 	defer r.Close(context.Background())
 	var scripts *script.Runtime
 	languages := []string{core.LanguageWasm}
-	if w.AllowNativeGuest {
+	if w.AllowNativeGuest || w.NativeSandboxImage != "" {
 		nodeHeap, pythonMemory := w.NodeHeapMB, w.PythonMemoryMB
 		if nodeHeap == 0 {
 			nodeHeap = 128
@@ -71,12 +72,16 @@ func (w *Worker) Run(ctx context.Context) error {
 		if pythonMemory == 0 {
 			pythonMemory = 256
 		}
-		scripts, err = script.NewWithLimits(runCtx, nodeHeap, pythonMemory)
+		if w.NativeSandboxImage != "" {
+			scripts, err = script.NewSandboxed(runCtx, nodeHeap, pythonMemory, w.NativeSandboxImage)
+		} else {
+			scripts, err = script.NewWithLimits(runCtx, nodeHeap, pythonMemory)
+			slog.Warn("host native interpreters enabled; trusted code only")
+		}
 		if err != nil {
 			return err
 		}
 		languages = append(languages, scripts.Languages()...)
-		slog.Warn("native guests enabled; trusted code only", "languages", languages)
 	}
 	if err = w.Client.RegisterResources(runCtx, w.ID, languages, w.sampler.Next(time.Now())); err != nil {
 		return err

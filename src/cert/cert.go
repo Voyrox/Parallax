@@ -10,7 +10,6 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
-	"github.com/Voyrox/Parallax/src/db"
 	"math/big"
 	"net"
 	"os"
@@ -18,6 +17,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/Voyrox/Parallax/src/db"
 )
 
 type Manager struct{ dir string }
@@ -165,7 +166,7 @@ func hostsOf(leaf *x509.Certificate) []string {
 	return out
 }
 
-func (m *Manager) createAuthority() error {
+func createAuthority(path string) error {
 	id, err := serial()
 	if err != nil {
 		return err
@@ -176,7 +177,7 @@ func (m *Manager) createAuthority() error {
 	if err != nil {
 		return err
 	}
-	return atomicWrite(m.authorityPath(), pair, 0600)
+	return atomicWrite(path, pair, 0600)
 }
 
 func (m *Manager) issue(hosts []string, initialize bool, force bool) error {
@@ -189,7 +190,7 @@ func (m *Manager) issue(hosts []string, initialize bool, force bool) error {
 			if !initialize {
 				return errors.New("initialize managed TLS first")
 			}
-			if err = m.createAuthority(); err != nil {
+			if err = createAuthority(m.authorityPath()); err != nil {
 				return err
 			}
 		} else if err != nil {
@@ -203,7 +204,11 @@ func (m *Manager) issue(hosts []string, initialize bool, force bool) error {
 		if !ca.IsCA || now.Before(ca.NotBefore) || now.Add(90*24*time.Hour).After(ca.NotAfter) {
 			return errors.New("CA missing, invalid or near expiry; provision a new CA and distribute trust")
 		}
-		if err = atomicWrite(m.CAPath(), pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: ca.Raw}), 0644); err != nil {
+		if _, err = os.Stat(m.nextAuthorityPath()); errors.Is(err, os.ErrNotExist) {
+			if err = atomicWrite(m.CAPath(), certificatePEM(ca), 0644); err != nil {
+				return err
+			}
+		} else if err != nil {
 			return err
 		}
 		_, leaf, err := loadPair(m.serverPath())
@@ -214,31 +219,35 @@ func (m *Manager) issue(hosts []string, initialize bool, force bool) error {
 			if len(hosts) == 0 {
 				hosts = hostsOf(leaf)
 			}
-			if !force && now.Add(30*24*time.Hour).Before(leaf.NotAfter) {
+			if !force && now.Add(30*24*time.Hour).Before(leaf.NotAfter) && leaf.CheckSignatureFrom(ca) == nil {
 				return nil
 			}
 		} else if !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
-		dns, ips, err := parseHosts(hosts)
-		if err != nil {
-			return err
-		}
-		id, err := serial()
-		if err != nil {
-			return err
-		}
-		key, ok := authority.PrivateKey.(*ecdsa.PrivateKey)
-		if !ok {
-			return errors.New("invalid CA key")
-		}
-		template := &x509.Certificate{SerialNumber: id, Subject: pkix.Name{CommonName: "Parallax coordinator"}, NotBefore: now.Add(-5 * time.Minute), NotAfter: now.Add(90 * 24 * time.Hour), DNSNames: dns, IPAddresses: ips, KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}}
-		pair, err := makePair(template, ca, key)
-		if err != nil {
-			return err
-		}
-		return atomicWrite(m.serverPath(), pair, 0600)
+		return m.issueLeaf(hosts, authority, ca, now)
 	})
+}
+
+func (m *Manager) issueLeaf(hosts []string, authority *tls.Certificate, ca *x509.Certificate, now time.Time) error {
+	dns, ips, err := parseHosts(hosts)
+	if err != nil {
+		return err
+	}
+	id, err := serial()
+	if err != nil {
+		return err
+	}
+	key, ok := authority.PrivateKey.(*ecdsa.PrivateKey)
+	if !ok {
+		return errors.New("invalid CA key")
+	}
+	template := &x509.Certificate{SerialNumber: id, Subject: pkix.Name{CommonName: "Parallax coordinator"}, NotBefore: now.Add(-5 * time.Minute), NotAfter: now.Add(90 * 24 * time.Hour), DNSNames: dns, IPAddresses: ips, KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}}
+	pair, err := makePair(template, ca, key)
+	if err != nil {
+		return err
+	}
+	return atomicWrite(m.serverPath(), pair, 0600)
 }
 
 func (m *Manager) Init(hosts []string) error  { return m.issue(hosts, true, true) }

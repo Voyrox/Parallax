@@ -25,6 +25,7 @@ profile.cov
 # Go workspace file
 go.work
 go.work.sum
+/.cache/go/
 
 # env file
 .env
@@ -40,6 +41,8 @@ go.work.sum
 /parallax-runtime
 /cli/node_modules/
 /cli/dist/
+/sdk/typescript/node_modules/
+/sdk/typescript/dist/
 /input.json
 
 /examples/cloudflare-worker/.wrangler/

@@ -1,26 +1,79 @@
 name: Go
-on: [push, pull_request]
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: true
 jobs:
   test:
     runs-on: ubuntu-latest
+    env:
+      GOTOOLCHAIN: local
+      GOFLAGS: -mod=readonly
+      GOMODCACHE: ${{ github.workspace }}/.cache/go/mod
+      GOCACHE: ${{ github.workspace }}/.cache/go/build
+      GOPROXY: ${{ vars.ATHENS_GOPROXY && format('{0}|https://proxy.golang.org,direct', vars.ATHENS_GOPROXY) || 'https://proxy.golang.org,direct' }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
+          cache: false
+      - uses: actions/cache@v4
+        with:
+          path: .cache/go/
+          key: ${{ runner.os }}-${{ runner.arch }}-go-${{ hashFiles('go.mod', 'go.sum') }}-${{ hashFiles('main.go', 'src/**/*.go', 'sdk/go/**/*.go', 'integration/**/*.go') }}
+          restore-keys: |
+            ${{ runner.os }}-${{ runner.arch }}-go-${{ hashFiles('go.mod', 'go.sum') }}-
+            ${{ runner.os }}-${{ runner.arch }}-go-
+      - run: go mod download
       - uses: actions/setup-node@v4
         with:
           node-version: 24
+          cache: npm
+          cache-dependency-path: |
+            cli/package-lock.json
+            sdk/typescript/package-lock.json
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: test -z "$(gofmt -l .)"
+      - run: test -z "$(gofmt -l main.go src sdk/go integration)"
       - run: go vet ./...
       - run: go test -race ./...
       - run: go build ./...
       - run: go test -run '^$' -bench . -benchtime=1x ./integration ./src/store
+      - name: Check for reachable Go vulnerabilities
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
       - run: npm ci --prefix cli
       - run: npm test --prefix cli
       - run: node --test sdk/typescript/client.test.mjs examples/cloudflare-worker/src/index.test.mjs
       - run: ./cli/node_modules/.bin/tsc --noEmit --strict --target ES2023 --module nodenext --moduleResolution nodenext --allowImportingTsExtensions --lib ES2023,DOM sdk/typescript/client.ts examples/cloudflare-worker/src/index.ts
+      - name: Verify the TypeScript SDK npm package
+        working-directory: sdk/typescript
+        run: |
+          npm ci
+          npm pack --dry-run
       - run: python3 -m py_compile deploy/cross_host.py deploy/smoke.py deploy/scheduler_smoke.py benchmarks/run.py
+      - run: python3 -m unittest discover -s deploy -p 'test_partition_proxy.py'
+      - name: Build and verify Linux release archives
+        run: |
+          version=${GITHUB_SHA}
+          if [ "$GITHUB_REF_TYPE" = tag ]; then version=$GITHUB_REF_NAME; fi
+          sh deploy/package-release.sh "$version" "$RUNNER_TEMP/parallax-release"
+          cd "$RUNNER_TEMP/parallax-release"
+          sha256sum -c SHA256SUMS
+          tar -xzf "parallax-runtime-$version-linux-amd64.tar.gz"
+          test "$(./parallax-runtime version)" = "$version"
+          test "$(PARALLAX_RUNTIME="$PWD/parallax-runtime" node "$GITHUB_WORKSPACE/cli/dist/main.js" version)" = "$version"
+          data=$(mktemp -d)
+          ./parallax-runtime storage verify --data "$data"
+          rm -r "$data"
+          rm parallax-runtime LICENSE
+      - uses: actions/upload-artifact@v4
+        with:
+          name: parallax-release
+          path: ${{ runner.temp }}/parallax-release/
+          if-no-files-found: error

@@ -31,7 +31,7 @@ type BackupManifest struct {
 
 func backupPath(name string) bool {
 	switch name {
-	case "metadata.sqlite", "credentials.sqlite", "auth.key", "managed-tls/authority.pem", "managed-tls/server.pem", "managed-tls/ca.crt":
+	case "metadata.sqlite", "credentials.sqlite", "auth.key", "managed-tls/authority.pem", "managed-tls/server.pem", "managed-tls/ca.crt", "managed-tls/next-authority.pem":
 		return true
 	}
 	return strings.HasPrefix(name, "blobs/") && validDigest(strings.TrimPrefix(name, "blobs/"))
@@ -181,7 +181,7 @@ func Backup(data, destination string) (BackupManifest, error) {
 		} else if !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
-		for _, name := range []string{"auth.key", "managed-tls/authority.pem", "managed-tls/server.pem", "managed-tls/ca.crt"} {
+		for _, name := range []string{"auth.key", "managed-tls/authority.pem", "managed-tls/server.pem", "managed-tls/ca.crt", "managed-tls/next-authority.pem"} {
 			if _, err := os.Lstat(filepath.Join(data, name)); errors.Is(err, os.ErrNotExist) {
 				continue
 			} else if err != nil {
@@ -240,14 +240,15 @@ func validateManifest(m BackupManifest) error {
 		if !backupPath(name) || !validDigest(file.Digest) || file.Size < 0 {
 			return errors.New("invalid manifest entry")
 		}
-		if strings.HasPrefix(name, "managed-tls/") {
+		if strings.HasPrefix(name, "managed-tls/") && name != "managed-tls/next-authority.pem" {
 			count++
 		}
 		if strings.HasPrefix(name, "blobs/") && strings.TrimPrefix(name, "blobs/") != file.Digest {
 			return errors.New("blob digest mismatch")
 		}
 	}
-	if count != 0 && count != 3 {
+	_, pendingCA := m.Files["managed-tls/next-authority.pem"]
+	if (count != 0 || pendingCA) && count != 3 {
 		return errors.New("incomplete managed TLS backup")
 	}
 	return nil
@@ -302,6 +303,9 @@ func Restore(source, destination string) (BackupManifest, error) {
 				return err
 			}
 			_, err = database.Exec("INSERT OR IGNORE INTO revocations(id,revoked_at) SELECT id,? FROM credentials", time.Now().Unix())
+			if err == nil {
+				_, err = database.Exec("DROP TABLE IF EXISTS signing_keys")
+			}
 			if err = errors.Join(err, database.Close()); err != nil {
 				return err
 			}

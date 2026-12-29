@@ -1,0 +1,52 @@
+{
+  "name": "@voyrox/parallax-sdk",
+  "version": "1.1.2",
+  "description": "Fetch-based JavaScript and TypeScript client for the Parallax coordinator",
+  "type": "module",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Voyrox/Parallax.git",
+    "directory": "sdk/typescript"
+  },
+  "main": "./dist/client.js",
+  "types": "./dist/client.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/client.d.ts",
+      "import": "./dist/client.js"
+    }
+  },
+  "files": [
+    "dist/"
+  ],
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "build": "node ./node_modules/typescript/bin/tsc -p tsconfig.json && node -e \"require('node:fs').copyFileSync('../../LICENSE', 'dist/LICENSE')\"",
+    "test": "node --test client.test.mjs",
+    "prepack": "npm run build"
+  },
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://registry.npmjs.org/"
+  },
+  "devDependencies": {
+    "typescript": "5.9.3"
+  },
+  "homepage": "https://github.com/Voyrox/Parallax#readme",
+  "bugs": {
+    "url": "https://github.com/Voyrox/Parallax/issues"
+  },
+  "keywords": [
+    "parallax",
+    "wasm",
+    "webassembly",
+    "checkpoint",
+    "migration",
+    "distributed",
+    "runtime",
+    "sdk"
+  ]
+}

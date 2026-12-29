@@ -85,5 +85,6 @@ job = wait(finished)
 result = struct.unpack("<Q", base64.b64decode(job["result"]))[0]
 assert job["owner"] == "node-b", job
 assert job["generation"] == 2, job
+assert job["sequence"] == 200, job
 assert result == 200010000, result
 print("Migration verified:", job["owner"], job["generation"], job["sequence"], result)

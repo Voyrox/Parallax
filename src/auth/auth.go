@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"context"
 	"crypto/rand"
 	"database/sql"
 	"encoding/hex"
@@ -100,6 +101,9 @@ func Open(dir string) (*Signer, error) {
 	for _, statement := range []string{
 		"CREATE TABLE IF NOT EXISTS credentials (id TEXT PRIMARY KEY, role TEXT NOT NULL, subject TEXT NOT NULL, issued_at INTEGER NOT NULL, expires_at INTEGER NOT NULL)",
 		"CREATE TABLE IF NOT EXISTS revocations (id TEXT PRIMARY KEY, revoked_at INTEGER NOT NULL)",
+		"CREATE TABLE IF NOT EXISTS sessions (id TEXT PRIMARY KEY REFERENCES credentials(id), secret_hash TEXT UNIQUE NOT NULL, access_seconds INTEGER NOT NULL)",
+		"CREATE TABLE IF NOT EXISTS signing_keys (id TEXT PRIMARY KEY, secret BLOB NOT NULL, retires_at INTEGER)",
+		"CREATE UNIQUE INDEX IF NOT EXISTS signing_current ON signing_keys((1)) WHERE retires_at IS NULL",
 	} {
 		if _, err = database.Exec(statement); err != nil {
 			database.Close()
@@ -123,24 +127,47 @@ func validSubject(s string) bool {
 }
 
 func (s *Signer) Issue(role, subject string, ttl time.Duration) (string, error) {
-	if (role != Operator && role != Worker) || !validSubject(subject) || ttl < time.Minute || ttl > 30*24*time.Hour {
-		return "", errors.New("invalid role, subject or duration (1m–720h)")
+	session, err := s.issue(context.Background(), role, subject, ttl, 0)
+	return session.Token, err
+}
+
+func (s *Signer) issue(ctx context.Context, role, subject string, ttl, access time.Duration) (_ Session, retErr error) {
+	if (role != Operator && role != Worker) || !validSubject(subject) || ttl < time.Minute || ttl > 30*24*time.Hour || access < 0 || access > ttl {
+		return Session{}, errors.New("invalid role, subject or duration (1m-720h)")
 	}
 	now := time.Now()
 	id := make([]byte, 16)
 	if _, err := rand.Read(id); err != nil {
-		return "", err
+		return Session{}, err
 	}
-	claims := Claims{Role: role, RegisteredClaims: jwt.RegisteredClaims{Issuer: issuer, Audience: jwt.ClaimStrings{audience}, Subject: subject, ID: fmt.Sprintf("%x", id), IssuedAt: jwt.NewNumericDate(now), NotBefore: jwt.NewNumericDate(now), ExpiresAt: jwt.NewNumericDate(now.Add(ttl))}}
-	raw, err := jwt.NewWithClaims(jwt.SigningMethodHS256, claims).SignedString(s.key)
+	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return "", err
+		return Session{}, err
 	}
-	_, err = s.db.Exec("INSERT INTO credentials(id,role,subject,issued_at,expires_at) VALUES(?,?,?,?,?)", claims.ID, role, subject, now.Unix(), claims.ExpiresAt.Unix())
+	defer rollback(tx, &retErr)
+	credential := fmt.Sprintf("%x", id)
+	_, err = tx.Exec("INSERT INTO credentials(id,role,subject,issued_at,expires_at) VALUES(?,?,?,?,?)", credential, role, subject, now.Unix(), now.Add(ttl).Unix())
 	if err != nil {
-		return "", err
+		return Session{}, err
 	}
-	return raw, nil
+	lifetime := ttl
+	var refresh string
+	if access > 0 {
+		lifetime = access
+		refresh, err = createSession(tx, credential, access)
+		if err != nil {
+			return Session{}, err
+		}
+	}
+	session, err := s.sign(tx, role, subject, credential, now, now.Add(lifetime))
+	if err != nil {
+		return Session{}, err
+	}
+	if err = tx.Commit(); err != nil {
+		return Session{}, err
+	}
+	session.RefreshToken = refresh
+	return session, nil
 }
 
 func (s *Signer) Verify(raw string) (*Claims, error) {
@@ -148,7 +175,7 @@ func (s *Signer) Verify(raw string) (*Claims, error) {
 	if len(raw) > 4096 {
 		return nil, errors.New("invalid token")
 	}
-	_, err := jwt.ParseWithClaims(raw, claims, func(t *jwt.Token) (any, error) { return s.key, nil }, jwt.WithValidMethods([]string{"HS256"}), jwt.WithIssuer(issuer), jwt.WithAudience(audience), jwt.WithExpirationRequired(), jwt.WithIssuedAt(), jwt.WithLeeway(5*time.Second))
+	_, err := jwt.ParseWithClaims(raw, claims, s.verificationKey, jwt.WithValidMethods([]string{"HS256"}), jwt.WithIssuer(issuer), jwt.WithAudience(audience), jwt.WithExpirationRequired(), jwt.WithIssuedAt(), jwt.WithLeeway(5*time.Second))
 	if err != nil || (claims.Role != Operator && claims.Role != Worker) || !validSubject(claims.Subject) || claims.IssuedAt == nil || claims.NotBefore == nil || claims.ID == "" {
 		return nil, errors.New("invalid or expired token")
 	}

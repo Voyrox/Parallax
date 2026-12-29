@@ -23,9 +23,19 @@ import (
 	"github.com/Voyrox/Parallax/src/worker"
 )
 
+// version is set by the release build. Source builds use the default value.
+var version = "dev"
+
 func Execute(ctx context.Context, args []string) error {
 	if len(args) == 0 {
-		return errors.New("usage: parallax coordinator|worker|token|cert|storage|whoami|deploy|run|inspect|migrate|recover|migration|cancel-migration|nodes|node|drain|resume")
+		return errors.New("usage: parallax version|coordinator|worker|token|cert|storage|whoami|deploy|run|inspect|migrate|recover|migration|cancel-migration|nodes|node|drain|resume")
+	}
+	if args[0] == "version" {
+		if len(args) != 1 {
+			return errors.New("usage: parallax version")
+		}
+		_, err := fmt.Fprintln(os.Stdout, version)
+		return err
 	}
 	if args[0] == "coordinator" {
 		return coordinator(ctx, args[1:])
@@ -34,7 +44,7 @@ func Execute(ctx context.Context, args []string) error {
 		return runWorker(ctx, args[1:])
 	}
 	if args[0] == "token" {
-		return token(args[1:])
+		return token(ctx, args[1:])
 	}
 	if args[0] == "cert" {
 		return certificate(args[1:])
@@ -42,11 +52,7 @@ func Execute(ctx context.Context, args []string) error {
 	if args[0] == "storage" {
 		return storage(args[1:])
 	}
-	credential, err := readToken()
-	if err != nil {
-		return err
-	}
-	client, err := parallax.Connect(env("PARALLAX_URL", "http://127.0.0.1:8080"), credential)
+	client, err := connect(env("PARALLAX_URL", "http://127.0.0.1:8080"))
 	if err != nil {
 		return err
 	}
@@ -288,6 +294,7 @@ func runWorker(ctx context.Context, args []string) error {
 	timeout := fs.Duration("step-timeout", 2*time.Second, "maximum step time")
 	drain := fs.Duration("drain-timeout", 30*time.Second, "maximum graceful shutdown time; 0 disables draining")
 	native := fs.Bool("allow-native-guest", false, "execute trusted JavaScript, TypeScript and Python with worker privileges")
+	sandboxImage := fs.String("native-sandbox-image", "", "run native guests in this local rootless Podman image (sha256 ID)")
 	memory := fs.Uint("wasm-memory-pages", 256, "maximum Wasm linear memory pages (64 KiB each)")
 	cache := fs.Int("wasm-cache", 64, "maximum cached compiled modules")
 	nodeHeap := fs.Int("node-heap-mb", 128, "Node.js old-space heap limit in MiB")
@@ -295,14 +302,13 @@ func runWorker(ctx context.Context, args []string) error {
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
+	if *native && *sandboxImage != "" {
+		return errors.New("choose either --allow-native-guest or --native-sandbox-image")
+	}
 	if *id == "" || *interval <= 0 || *timeout <= 0 || *drain < 0 || *drain > 10*time.Minute || *interval+*timeout >= 15*time.Second || *memory < 1 || *memory > 4096 || *cache < 1 || *cache > 256 || *nodeHeap < 16 || *nodeHeap > 4096 || *pythonMemory < 16 || *pythonMemory > 4096 {
 		return errors.New("worker requires --id, positive interval + timeout below 15s, memory pages 1–4096, cache entries 1–256 and native memory limits 16–4096 MiB")
 	}
-	credential, err := readToken()
-	if err != nil {
-		return err
-	}
-	client, err := parallax.Connect(*url, credential)
+	client, err := connect(*url)
 	if err != nil {
 		return err
 	}
@@ -313,17 +319,18 @@ func runWorker(ctx context.Context, args []string) error {
 	if identity.Role != "local" && (identity.Role != auth.Worker || identity.Subject != *id) {
 		return errors.New("worker token must match worker ID")
 	}
-	w := worker.Worker{ID: *id, Client: client, Interval: *interval, StepTimeout: *timeout, DrainTimeout: *drain, AllowNativeGuest: *native, WasmMemoryPages: uint32(*memory), WasmCache: *cache, NodeHeapMB: *nodeHeap, PythonMemoryMB: *pythonMemory}
+	w := worker.Worker{ID: *id, Client: client, Interval: *interval, StepTimeout: *timeout, DrainTimeout: *drain, AllowNativeGuest: *native, NativeSandboxImage: *sandboxImage, WasmMemoryPages: uint32(*memory), WasmCache: *cache, NodeHeapMB: *nodeHeap, PythonMemoryMB: *pythonMemory}
 	slog.Info("worker started", "id", *id)
 	return w.Run(ctx)
 }
 
-func token(args []string) error {
-	if len(args) > 0 && (args[0] == "list" || args[0] == "revoke") {
+func token(ctx context.Context, args []string) (retErr error) {
+	if len(args) > 0 && (args[0] == "list" || args[0] == "revoke" || args[0] == "rotate") {
 		action := args[0]
 		fs := flag.NewFlagSet("token "+action, flag.ContinueOnError)
 		dir := fs.String("data", "data", "coordinator data directory")
 		id := fs.String("id", "", "credential ID")
+		overlap := fs.Duration("overlap", 24*time.Hour, "keep the previous signing key valid for this duration")
 		if err := fs.Parse(args[1:]); err != nil {
 			return err
 		}
@@ -334,13 +341,20 @@ func token(args []string) error {
 		if err != nil {
 			return err
 		}
-		defer signer.Close()
+		defer func() { retErr = errors.Join(retErr, signer.Close()) }()
+		if action == "rotate" {
+			kid, err := signer.Rotate(ctx, *overlap)
+			if err == nil {
+				_, err = fmt.Fprintln(os.Stdout, kid)
+			}
+			return err
+		}
 		if action == "revoke" {
 			if err = signer.Revoke(*id); err != nil {
 				return err
 			}
-			fmt.Println("revoked", *id)
-			return nil
+			_, err = fmt.Fprintln(os.Stdout, "revoked", *id)
+			return err
 		}
 		list, err := signer.List()
 		if err != nil {
@@ -355,6 +369,7 @@ func token(args []string) error {
 	role := fs.String("role", "operator", "operator or worker")
 	subject := fs.String("subject", "", "operator name or exact worker ID")
 	ttl := fs.Duration("ttl", 24*time.Hour, "token lifetime")
+	access := fs.Duration("access-ttl", 0, "issue a renewable session with this access lifetime (1m-1h); --ttl is the session lifetime")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -362,20 +377,47 @@ func token(args []string) error {
 	if err != nil {
 		return err
 	}
-	defer signer.Close()
+	defer func() { retErr = errors.Join(retErr, signer.Close()) }()
+	if *access != 0 {
+		session, err := signer.IssueSession(ctx, *role, *subject, *ttl, *access)
+		if err != nil {
+			return err
+		}
+		return json.NewEncoder(os.Stdout).Encode(session)
+	}
 	raw, err := signer.Issue(*role, *subject, *ttl)
 	if err != nil {
 		return err
 	}
-	fmt.Println(raw)
-	return nil
+	_, err = fmt.Fprintln(os.Stdout, raw)
+	return err
 }
 
 func readToken() (string, error) {
-	if token := os.Getenv("PARALLAX_TOKEN"); token != "" {
+	return readSecret("PARALLAX_TOKEN")
+}
+
+func connect(url string) (*parallax.Client, error) {
+	trust := parallax.WithCAFile(os.Getenv("PARALLAX_CA_FILE"))
+	refresh, err := readSecret("PARALLAX_REFRESH_TOKEN")
+	if err != nil {
+		return nil, err
+	}
+	if refresh != "" {
+		return parallax.ConnectWithOptions(url, trust, parallax.WithRefreshToken(refresh))
+	}
+	token, err := readToken()
+	if err != nil {
+		return nil, err
+	}
+	return parallax.ConnectWithOptions(url, trust, parallax.WithToken(token))
+}
+
+func readSecret(key string) (string, error) {
+	if token := os.Getenv(key); token != "" {
 		return token, nil
 	}
-	path := os.Getenv("PARALLAX_TOKEN_FILE")
+	path := os.Getenv(key + "_FILE")
 	if path == "" {
 		return "", nil
 	}
@@ -400,7 +442,7 @@ func readToken() (string, error) {
 
 func certificate(args []string) error {
 	if len(args) == 0 {
-		return errors.New("usage: parallax cert init|renew|status --data DIR [--hosts DNS,IP]")
+		return errors.New("usage: parallax cert init|renew|status|stage-ca|activate-ca|retire-ca --data DIR [--hosts DNS,IP]")
 	}
 	action := args[0]
 	fs := flag.NewFlagSet("cert "+action, flag.ContinueOnError)
@@ -423,6 +465,12 @@ func certificate(args []string) error {
 		err = manager.Init(names)
 	case "renew":
 		err = manager.Renew(names)
+	case "stage-ca":
+		err = manager.StageCA()
+	case "activate-ca":
+		err = manager.ActivateCA()
+	case "retire-ca":
+		err = manager.RetireCA()
 	case "status":
 	default:
 		return errors.New("unknown certificate command")

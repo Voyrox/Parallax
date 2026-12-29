@@ -3,7 +3,7 @@ import { homedir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { randomUUID } from 'node:crypto';
 
-export type Profile = { url: string; token: string };
+export type Profile = { url: string; token: string; refreshToken?: string };
 export const configPath = () => join(process.env.XDG_CONFIG_HOME || join(homedir(), '.config'), 'parallax', 'config.json');
 
 export function coordinatorURL(value: string) {
@@ -16,7 +16,10 @@ export function coordinatorURL(value: string) {
 export async function readProfile(): Promise<Profile | undefined> {
     try {
         const data = JSON.parse(await readFile(configPath(), 'utf8')) as Profile;
-        if (typeof data.token !== 'string' || !data.token || typeof data.url !== 'string') throw new Error('Invalid login profile');
+        if (typeof data.token !== 'string' || typeof data.url !== 'string' ||
+            (data.refreshToken !== undefined && (typeof data.refreshToken !== 'string' || !/^[a-f0-9]{64}$/i.test(data.refreshToken))) ||
+            (!data.token && !data.refreshToken)) throw new Error('Invalid login profile');
+        if (data.refreshToken) return { url: coordinatorURL(data.url), token: data.token, refreshToken: data.refreshToken };
         return { url: coordinatorURL(data.url), token: data.token };
     } catch (error) {
         if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
@@ -44,6 +47,9 @@ export async function clearProfile() {
 export async function connection(override?: string) {
     const saved = await readProfile();
     const url = coordinatorURL(override || process.env.PARALLAX_URL || saved?.url || 'http://127.0.0.1:8080');
+    const refreshToken = process.env.PARALLAX_REFRESH_TOKEN ||
+        (!process.env.PARALLAX_TOKEN && !process.env.PARALLAX_TOKEN_FILE && saved?.url === url ? saved.refreshToken : undefined);
+    if (refreshToken) return { url, token: '', refreshToken };
     const token = process.env.PARALLAX_TOKEN || (saved?.url === url ? saved.token : '');
     return { url, token };
 }

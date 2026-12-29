@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -30,9 +31,10 @@ if (process.argv[3] === "prepare") {
 }
 `
 
-const pyRunner = `import contextlib,json,resource,runpy,sys
+const pyRunner = `import contextlib,json,os,resource,runpy,sys
 limit=int(sys.argv[2])*1024*1024
 resource.setrlimit(resource.RLIMIT_AS,(limit,limit))
+sys.path.append(os.path.join(os.path.dirname(sys.argv[1]),"deps"))
 request = json.load(sys.stdin)
 with contextlib.redirect_stdout(sys.stderr):
     module = runpy.run_path(sys.argv[1])
@@ -43,12 +45,15 @@ json.dump(result,sys.stdout,allow_nan=False,separators=(",",":"))
 `
 
 type Runtime struct {
-	node         string
-	python       string
-	typeScript   bool
-	nodeHeap     int
-	pythonMemory int
-	slots        chan struct{}
+	node          string
+	nodeVersion   string
+	python        string
+	pythonVersion string
+	typeScript    bool
+	nodeHeap      int
+	pythonMemory  int
+	slots         chan struct{}
+	sandbox       *sandbox
 }
 
 type response struct {
@@ -75,24 +80,32 @@ func New(ctx context.Context) *Runtime {
 }
 
 func NewWithLimits(ctx context.Context, nodeHeap, pythonMemory int) (*Runtime, error) {
+	r, err := newRuntime(nodeHeap, pythonMemory)
+	if err != nil {
+		return nil, err
+	}
+	probe, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	if path, err := exec.LookPath("node"); err == nil {
+		r.setNode(path, r.probe(probe, path))
+	}
+	if path, err := exec.LookPath("python3"); err == nil {
+		r.python, r.pythonVersion = path, r.probe(probe, path)
+	}
+	return r, nil
+}
+
+func newRuntime(nodeHeap, pythonMemory int) (*Runtime, error) {
 	if nodeHeap < 16 || nodeHeap > 4096 || pythonMemory < 16 || pythonMemory > 4096 {
 		return nil, errors.New("invalid native guest memory limits")
 	}
-	r := &Runtime{nodeHeap: nodeHeap, pythonMemory: pythonMemory, slots: make(chan struct{}, 1)}
-	if path, err := exec.LookPath("node"); err == nil {
-		r.node = path
-		probe, cancel := context.WithTimeout(ctx, 2*time.Second)
-		out, err := exec.CommandContext(probe, path, "--version").Output()
-		cancel()
-		if err == nil {
-			major, err := strconv.Atoi(strings.Split(strings.TrimPrefix(strings.TrimSpace(string(out)), "v"), ".")[0])
-			r.typeScript = err == nil && major >= 24
-		}
-	}
-	if path, err := exec.LookPath("python3"); err == nil {
-		r.python = path
-	}
-	return r, nil
+	return &Runtime{nodeHeap: nodeHeap, pythonMemory: pythonMemory, slots: make(chan struct{}, 1)}, nil
+}
+
+func (r *Runtime) setNode(path, version string) {
+	r.node, r.nodeVersion = path, version
+	major, err := strconv.Atoi(strings.Split(strings.TrimPrefix(version, "v"), ".")[0])
+	r.typeScript = err == nil && major >= 24
 }
 
 func (r *Runtime) Languages() []string {
@@ -155,11 +168,16 @@ func (r *Runtime) execute(ctx context.Context, a core.Assignment, prepare bool) 
 	if err != nil {
 		return out, err
 	}
-	defer os.RemoveAll(dir)
+	defer func() {
+		if err := os.RemoveAll(dir); err != nil {
+			slog.Warn("remove guest execution directory", "error", err)
+		}
+	}()
 	ext := ".mjs"
 	runner := "runner.mjs"
 	source := jsRunner
 	bin := r.node
+	version := r.nodeVersion
 	args := []string{"--max-old-space-size=" + strconv.Itoa(r.nodeHeap)}
 	switch language {
 	case core.LanguageTypeScript:
@@ -169,26 +187,35 @@ func (r *Runtime) execute(ctx context.Context, a core.Assignment, prepare bool) 
 		runner = "runner.py"
 		source = pyRunner
 		bin = r.python
+		version = r.pythonVersion
 		args = []string{"-I", "-B"}
 	}
-	guest := filepath.Join(dir, "guest"+ext)
-	if err = os.WriteFile(guest, a.Module.Code, 0600); err != nil {
+	entry := "guest" + ext
+	if err = writeGuest(a.Module.Code, dir, entry, version); err != nil {
 		return out, err
 	}
-	wrapper := filepath.Join(dir, runner)
-	if err = os.WriteFile(wrapper, []byte(source), 0600); err != nil {
+	if err = os.WriteFile(filepath.Join(dir, runner), []byte(source), 0600); err != nil {
 		return out, err
 	}
-	args = append(args, wrapper, guest)
+	guestDir := dir
+	if r.sandbox != nil {
+		guestDir = "/guest"
+	}
+	args = append(args, filepath.Join(guestDir, runner), filepath.Join(guestDir, entry))
 	if language == core.LanguagePython {
 		args = append(args, strconv.Itoa(r.pythonMemory))
 	}
 	if prepare {
 		args = append(args, "prepare")
 	}
-	cmd := exec.CommandContext(ctx, bin, args...)
-	cmd.Dir = dir
-	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + dir, "TMPDIR=" + dir, "LANG=C.UTF-8"}
+	var cmd *exec.Cmd
+	if r.sandbox != nil {
+		cmd = r.sandbox.command(ctx, dir, bin, args)
+	} else {
+		cmd = exec.CommandContext(ctx, bin, args...)
+		cmd.Dir = dir
+		cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + dir, "TMPDIR=" + dir, "LANG=C.UTF-8"}
+	}
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error {
 		if cmd.Process == nil {

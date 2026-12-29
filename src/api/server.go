@@ -77,8 +77,24 @@ func New(s *store.Store, signers ...*auth.Signer) http.Handler {
 	if signer == nil {
 		return mux
 	}
+	mux.HandleFunc("POST /v1/auth/renew", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		raw, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+		if !ok {
+			write(w, http.StatusUnauthorized, map[string]string{"error": "session secret required"})
+			return
+		}
+		session, err := signer.Renew(r.Context(), raw)
+		if errors.Is(err, auth.ErrInvalidSession) {
+			write(w, http.StatusUnauthorized, map[string]string{"error": "invalid, expired or revoked session"})
+		} else if err != nil {
+			write(w, http.StatusServiceUnavailable, map[string]string{"error": "session renewal unavailable"})
+		} else {
+			write(w, http.StatusOK, session)
+		}
+	})
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/healthz" || r.URL.Path == "/readyz" {
+		if r.URL.Path == "/healthz" || r.URL.Path == "/readyz" || (r.Method == http.MethodPost && r.URL.Path == "/v1/auth/renew") {
 			mux.ServeHTTP(w, r)
 			return
 		}

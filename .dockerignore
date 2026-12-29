@@ -1,4 +1,5 @@
 .git
+.cache/go
 data
 cli/node_modules
 cli/dist
