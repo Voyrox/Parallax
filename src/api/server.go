@@ -68,6 +68,11 @@ func New(s *store.Store, signers ...*auth.Signer) http.Handler {
 	mux.HandleFunc("POST /v1/jobs/{id}/recover", a.recover)
 	mux.HandleFunc("GET /v1/nodes", a.nodes)
 	mux.HandleFunc("PUT /v1/nodes/{node}", a.register)
+	mux.HandleFunc("GET /v1/nodes/{node}/status", a.nodeStatus)
+	mux.HandleFunc("POST /v1/nodes/{node}/drain", a.drainNode)
+	mux.HandleFunc("POST /v1/nodes/{node}/resume", a.resumeNode)
+	mux.HandleFunc("POST /v1/nodes/{node}/join", a.joinNode)
+	mux.HandleFunc("POST /v1/nodes/{node}/leave", a.leaveNode)
 	mux.HandleFunc("GET /v1/nodes/{node}/assignment", a.assignment)
 	mux.HandleFunc("POST /v1/jobs/{id}/commit", a.commit)
 	if signer == nil {
@@ -327,6 +332,89 @@ func (s *Server) prepared(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	out, err := s.store.Prepared(r.PathValue("id"), req)
+	if err != nil {
+		failure(w, err)
+		return
+	}
+	write(w, http.StatusOK, out)
+}
+
+func nodeAccess(w http.ResponseWriter, r *http.Request, node string) (string, bool) {
+	claims, ok := r.Context().Value(identityKey{}).(*auth.Claims)
+	if !ok || claims.Role == auth.Operator {
+		return auth.Operator, true
+	}
+	if claims.Role == auth.Worker && claims.Subject == node {
+		return auth.Worker, true
+	}
+	write(w, http.StatusForbidden, map[string]string{"error": "insufficient token permissions"})
+	return "", false
+}
+
+func (s *Server) nodeStatus(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("node")
+	if _, ok := nodeAccess(w, r, id); !ok {
+		return
+	}
+	out, err := s.store.NodeStatus(id)
+	if err != nil {
+		failure(w, err)
+		return
+	}
+	write(w, http.StatusOK, out)
+}
+
+func (s *Server) drainNode(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("node")
+	role, ok := nodeAccess(w, r, id)
+	if !ok {
+		return
+	}
+	var out core.Node
+	var err error
+	if role == auth.Worker {
+		out, err = s.store.SelfDrain(id)
+	} else {
+		out, err = s.store.SetDrain(id, true)
+	}
+	if err != nil {
+		failure(w, err)
+		return
+	}
+	write(w, http.StatusOK, out)
+}
+
+func (s *Server) resumeNode(w http.ResponseWriter, r *http.Request) {
+	if !permitted(w, r, auth.Operator, "") {
+		return
+	}
+	out, err := s.store.SetDrain(r.PathValue("node"), false)
+	if err != nil {
+		failure(w, err)
+		return
+	}
+	write(w, http.StatusOK, out)
+}
+
+func (s *Server) joinNode(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("node")
+	if !permitted(w, r, auth.Worker, id) {
+		return
+	}
+	out, err := s.store.Join(id)
+	if err != nil {
+		failure(w, err)
+		return
+	}
+	write(w, http.StatusOK, out)
+}
+
+func (s *Server) leaveNode(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("node")
+	if !permitted(w, r, auth.Worker, id) {
+		return
+	}
+	out, err := s.store.SelfDrain(id)
 	if err != nil {
 		failure(w, err)
 		return

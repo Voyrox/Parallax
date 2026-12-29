@@ -13,10 +13,9 @@ This roadmap starts from the current cooperative-migration runtime. It contains 
 
 ## 2. Worker lifecycle and migration resilience
 
-The durable prepare/commit/activate protocol is implemented. Remaining work focuses on operational failures.
+Durable prepare/commit/activate, persistent maintenance drains, bounded graceful worker shutdown, opt-in automatic recovery and retry backoff are implemented. Remaining work focuses on network and process failure coverage.
 
-- [ ] Improve worker draining and graceful shutdown so a healthy source can relinquish its jobs safely during maintenance.
-- [ ] Add configurable preparation deadlines, runtime compatibility fingerprints and retry backoff.
+- [ ] Add configurable preparation deadlines, runtime compatibility fingerprints.
 - [ ] Expand migration fault injection to transport partitions and abrupt process termination.
 
 **Acceptance:** maintenance can drain a worker safely, and failures recover with fenced ownership.
@@ -35,10 +34,10 @@ The durable prepare/commit/activate protocol is implemented. Remaining work focu
 
 The coordinator supports least-jobs, round-robin and resource-aware placement, opt-in automatic relocation, timestamped CPU/memory telemetry, reservation accounting, overload hysteresis, dwell time, durable job cooldown and a bounded migration budget.
 
-- [ ] Record per-job progress rate, checkpoint duration/size, transfer bandwidth, restoration latency and estimated remaining work.
+- [ ] Record per-job progress rate, serialization and transfer bandwidth, step duration and estimated remaining work; migration phase timing is now durable.
 - [ ] Estimate whether a migration is beneficial using expected source completion time minus expected destination completion time minus migration cost, rather than the current load-score heuristic.
 - [ ] Add per-guest capacity requirements, CPU affinity and runtime compatibility fingerprints; extend telemetry to restrictive CPU sets and cgroup v1.
-- [ ] Exercise the policy under load, network latency, packet loss and changing availability. Verify that jobs do not repeatedly migrate between workers and compare against manual and round-robin baselines.
+- [ ] Extend the implemented local manual, round-robin, capacity and automatic benchmark comparisons under controlled CPU load, network latency, packet loss and changing availability.
 
 **Acceptance:** automatic relocation is demonstrably beneficial in reproducible workloads and remains stable when capacities fluctuate.
 
@@ -61,13 +60,13 @@ The coordinator supports least-jobs, round-robin and resource-aware placement, o
 - [ ] Define trusted publisher/signature policies for modules if needed. A content checksum detects corruption but is not proof of publisher identity.
 - [ ] Validate replay handling and audit ownership changes; avoid leaking job input or checkpoint payloads through logs and public-facing status endpoints.
 - [ ] Harden guest process isolation and document the threat model, especially the trust assumptions about coordinator and workers. Isolate native JS/TS/Python with per-guest filesystem, network, CPU and memory restrictions before allowing untrusted scripts.
-- [ ] Handle disk-full conditions, cancellation, heartbeat expiration, worker restart, coordinator shutdown and exhausted capacity safely.
+- [ ] Expand disk-full, exhausted-capacity and abrupt coordinator shutdown tests; validate recovery under network partitions and concurrent operational failures.
 
 **Acceptance:** credentials can be revoked and rotated without disrupting unrelated nodes, certificate lifecycle is manageable, and quotas and audit logs are enforced.
 
 ## 7. Reliability testing across hosts
 
-- [ ] Extend fault-injection tests to each migration transition: dropped acknowledgement, duplicated request, expired heartbeat, corrupt transfer, source crash, destination crash, coordinator restart and network partition.
+- [ ] Expand fault injection beyond the existing duplicate-request, expired-heartbeat, corrupt-checkpoint, restart and local source-process termination tests: dropped acknowledgements, destination crashes at each transition and real network partitions.
 - [ ] Extend existing injected write failures and orphan cleanup tests to interrupted physical writes and abrupt power-loss boundaries.
 - [ ] Exercise stale ownership fencing under real network partitions, delayed and replayed requests.
 - [ ] Execute the SSH cross-host validation harness on two independent authorized Linux hosts and different architectures where available; publish the generated report.
@@ -78,23 +77,11 @@ The coordinator supports least-jobs, round-robin and resource-aware placement, o
 
 ## 8. Performance evaluation
 
-The existing integration benchmark measures a Wasm step. Measure interpreter startup and checkpoint overhead for native JS/TS/Python guests as well. Extend it into reproducible end-to-end workload and migration measurements on real infrastructure.
+The [benchmark suite](benchmarks/README.md) includes local Wasm execution/restore, interpreter startup, durable checkpoint writes at three sizes, restart-from-zero and multiple placement policies, graceful drain and forced-crash recovery. It records phase timestamps, completion latency, throughput, migration counts and discarded committed work; preliminary raw data is published.
 
-| Metric | Measurement |
-| --- | --- |
-| Migration downtime | Source final safe-point pause to destination first resumed step |
-| Checkpoint overhead | Serialization time, durable write latency and checkpoint bytes |
-| Network overhead | Module/input/checkpoint transfer time and total bytes |
-| Recovery latency | Failure detection to resumed valid owner |
-| Runtime overhead | Execution with checkpointing compared with uninterrupted execution |
-| Throughput | Completed jobs per second |
-| Completion latency | p50, p95 and p99 job completion times |
-| Scheduler effectiveness | Completion time, migrations and wasted work compared with baseline |
-
-- [ ] Add baselines for uninterrupted execution, relocation by restarting from zero, local restore and cross-node migration.
-- [ ] Compare manual, round-robin and capacity-aware policies across controlled load scenarios.
-- [ ] Vary guest workload, checkpoint interval, checkpoint size, CPU pressure, node count and network conditions.
-- [ ] Publish benchmark scripts, raw data, environment configuration, repetitions, uncertainty and conclusions. Report negative results and migration overhead honestly.
+- [ ] Instrument actual module/input/checkpoint transfer bytes, serialization latency, bandwidth and guest execution timing.
+- [ ] Vary guest workload, checkpoint interval, checkpoint size, CPU pressure, node count and network conditions across independent hosts.
+- [ ] Collect substantially more repetitions, uncertainty and statistical comparisons; report negative results and migration overhead honestly.
 
 **Acceptance:** benchmark results reproduce on a documented setup and establish where migration offers a meaningful benefit over restarting.
 
@@ -115,9 +102,9 @@ Preserve cooperative safe-point semantics and fenced commits until the broader c
 
 ## Implementation order
 
-1. Storage fault injection and worker draining.
+1. Storage fault injection and operational resilience.
 2. Guest compatibility, isolation and fault injection.
-3. Scheduler performance evaluation and transfer-cost estimation.
+3. Cross-host scheduler performance evaluation and transfer-cost estimation.
 4. Token lifecycle, guest isolation and operational hardening before publicly exposed deployment.
 5. Cross-host validation, benchmark evaluation and release packaging.
 

@@ -1,0 +1,21 @@
+goos: linux
+goarch: amd64
+pkg: github.com/Voyrox/Parallax/integration
+cpu: AMD EPYC 7763 64-Core Processor                
+BenchmarkRestore-9   	    2146	     60200 ns/op	  144595 B/op	      74 allocs/op
+BenchmarkScripts/javascript-9         	       3	  37898183 ns/op	   80533 B/op	     144 allocs/op
+BenchmarkScripts/typescript-9         	       2	  79150948 ns/op	   84068 B/op	     147 allocs/op
+BenchmarkScripts/python-9             	       4	  38117964 ns/op	   77166 B/op	     146 allocs/op
+BenchmarkBatch/direct-9               	    1749	     62781 ns/op	  213029 B/op	      64 allocs/op
+BenchmarkBatch/checkpoint-9           	     127	    834215 ns/op	 2053805 B/op	    1110 allocs/op
+PASS
+ok  	github.com/Voyrox/Parallax/integration	1.441s
+goos: linux
+goarch: amd64
+pkg: github.com/Voyrox/Parallax/src/store
+cpu: AMD EPYC 7763 64-Core Processor                
+BenchmarkCommit/1KiB-9         	     159	    651231 ns/op	   1.57 MB/s	   22928 B/op	     425 allocs/op
+BenchmarkCommit/64KiB-9        	     104	   1190924 ns/op	  55.03 MB/s	  584437 B/op	     450 allocs/op
+BenchmarkCommit/1024KiB-9      	      18	   8967627 ns/op	 116.93 MB/s	10208856 B/op	     477 allocs/op
+PASS
+ok  	github.com/Voyrox/Parallax/src/store	0.617s

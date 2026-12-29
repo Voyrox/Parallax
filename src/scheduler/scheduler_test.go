@@ -11,7 +11,7 @@ func worker(id string, now time.Time, cpu float64, available uint64, n int) Work
 	return Worker{Node: core.Node{ID: id, LastSeen: now, ResourceAt: &now, Resources: &core.Resources{CPUPercent: cpu, MemoryTotal: 100, MemoryAvailable: available, Scope: "host"}}, Running: n}
 }
 
-func TestPlacementPolicies(t *testing.T) {
+func TestPlacement(t *testing.T) {
 	now := time.Now()
 	a, b := worker("a", now, 92, 10, 0), worker("b", now, 15, 70, 1)
 	nodes := []Worker{b, a}
@@ -43,7 +43,7 @@ func TestPlacementPolicies(t *testing.T) {
 	}
 }
 
-func TestRelocationGates(t *testing.T) {
+func TestRelocation(t *testing.T) {
 	now := time.Now()
 	c := Default()
 	c.Auto = true
@@ -92,7 +92,7 @@ func TestRelocationGates(t *testing.T) {
 	}
 }
 
-func TestReservationsAndCompatibility(t *testing.T) {
+func TestReservations(t *testing.T) {
 	now := time.Now()
 	c := Default()
 	c.Auto = true

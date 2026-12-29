@@ -9,10 +9,11 @@ A distributed execution runtime for workloads that don't have to stay on one mac
 [![Go](https://img.shields.io/badge/Go-1.24+-00ADD8?style=flat-square&logo=go&logoColor=white)](https://go.dev/)
 [![TypeScript](https://img.shields.io/badge/CLI-TypeScript-3178C6?style=flat-square&logo=typescript&logoColor=white)](cli/)
 [![WebAssembly](https://img.shields.io/badge/WebAssembly-wazero-654FF0?style=flat-square&logo=webassembly&logoColor=white)](https://wazero.io/)
+[![Cloudflare Workers](https://img.shields.io/badge/Cloudflare-Workers-F38020?style=flat-square&logo=cloudflare&logoColor=white)](examples/cloudflare-worker/)
 [![Platform](https://img.shields.io/badge/Platform-Linux-222222?style=flat-square&logo=linux&logoColor=white)](https://www.kernel.org/)
 [![Status](https://img.shields.io/badge/Status-Experimental-FF9E44?style=flat-square)](#project-status)
 
-[Quick start](#quick-start) · [Write a guest](#write-a-guest) · [Go SDK](#go-sdk) · [Deployments](#deployments) · [Architecture](#architecture) · [Roadmap](plan.md)
+[Quick start](#quick-start) · [Write a guest](#write-a-guest) · [Go SDK](#go-sdk) · [Deployments](#deployments) · [Architecture](#architecture) · [Benchmarks](#benchmarks) · [Roadmap](plan.md)
 
 </div>
 
@@ -452,6 +453,28 @@ python3 deploy/scheduler_smoke.py --runtime ./parallax-runtime
 
 In a local run, three jobs initially assigned to worker A completed 600 total checkpoints; two jobs automatically migrated to worker B, with correct final results and completed durable handoffs. Both workers were separate processes on one host. This verifies automatic relocation and correctness, not a cross-host performance improvement.
 
+## Worker lifecycle
+
+To evacuate a worker before maintenance, use an operator token:
+
+```sh
+parallax drain sydney
+parallax node sydney
+parallax resume sydney
+```
+
+Drain state survives a coordinator restart. Draining workers are excluded from new placement and destination selection, including explicitly targeted submissions. Inbound migrations that have not committed are cancelled. Existing workloads continue to checkpoint while the coordinator requests fenced handoffs to available compatible workers; when no destination is available, existing jobs may finish locally. Drain does not require automatic load balancing to be enabled.
+
+By default a worker receiving SIGTERM or SIGINT finishes its in-flight bounded operation, marks itself draining, continues heartbeats and relinquishes work for up to 30 seconds. Once assigned and reserved jobs reach zero, it exits successfully. Set `--drain-timeout 0` to disable this behaviour or configure a longer duration. If the deadline expires, it exits with an error and the last durable checkpoints remain available. A restarted worker clears its own shutdown drain, but cannot clear an operator's maintenance drain. Use one process per identity; do not run duplicate worker IDs simultaneously.
+
+Enable automatic recovery for failed workers:
+
+```sh
+parallax coordinator --data data --auto-recover
+```
+
+After a 30-second heartbeat expiry and a 30-second startup grace, the coordinator can recover a job to an available compatible non-draining worker. It uses the last committed checkpoint (or immutable input before any checkpoint), preserves generation fencing, prioritises failed-owner recovery over draining and load balancing, and can supersede an active migration without increasing the migration budget. The retry backoff defaults to five seconds; recently failed destinations are temporarily avoided. Recovery does not require fresh CPU telemetry because restoring progress is more important than optimizing load. Automatic recovery is opt-in; manual recovery remains available.
+
 ## CLI reference
 
 | Command | Purpose |
@@ -477,6 +500,9 @@ In a local run, three jobs initially assigned to worker A completed 600 total ch
 | `cancel-migration JOB_ID` | Abort before ownership transfer |
 | `recover JOB_ID TARGET_NODE` | Transfer a job after its worker heartbeat expires |
 | `nodes` | List registered worker nodes |
+| `node NODE` | Inspect worker status and remaining assignments |
+| `drain NODE` | Stop new work and evacuate existing jobs |
+| `resume NODE` | Clear a maintenance drain |
 
 Workers accept `--url`, `--interval`, `--step-timeout` and `--allow-native-guest`. Runtime limits include `--wasm-memory-pages`, `--wasm-cache`, `--node-heap-mb` and `--python-memory-mb`. See [guest ABI](guest/ABI.md) for exact limits and semantics. Set `PARALLAX_URL` and `PARALLAX_TOKEN` to override saved credentials for automation. The CLI saves one profile per configuration directory. Recovery is available after the current owner's 30-second heartbeat window expires.
 
@@ -531,6 +557,11 @@ All public client operations are also available over HTTP using `Authorization: 
 | GET | `/v1/nodes/{node}/preparation` (worker) |
 | POST | `/v1/migrations/{id}/prepared` (destination worker) |
 | GET | `/v1/nodes` |
+| GET | `/v1/nodes/{node}/status` |
+| POST | `/v1/nodes/{node}/drain` |
+| POST | `/v1/nodes/{node}/resume` (operator) |
+| POST | `/v1/nodes/{node}/leave` (worker) |
+| POST | `/v1/nodes/{node}/join` (worker) |
 | GET | `/healthz` |
 | GET | `/readyz` |
 | GET | `/metrics` (operator token) |
@@ -595,7 +626,7 @@ parallax token --data ./restored --role operator --subject admin
 
 Restore refuses existing destination directories and verifies checksums and referenced state before publication. All old JWTs are invalidated by signing-key replacement and revocation of restored credentials; issue new worker and operator tokens. Managed CA material is preserved. Store snapshots off-host and encrypted at rest; they contain private keys and job data. The manifest detects accidental corruption, not deliberate modification. External TLS certificates and configuration require a separate backup. Keep the original coordinator offline when bringing a restored deployment online to avoid split brain. Recovery starts from the snapshot, so progress after backup can be lost.
 
-For upgrades from metadata schema v1, unfinished legacy migration targets are cleared so they can be requested again under the new protocol.
+For upgrades from metadata schema v1, unfinished legacy migration targets are cleared so they can be requested again under the new protocol. Schema v3 adds durable draining metadata and migration phase timestamps. Historical migrations from older schemas have unavailable phase timestamps.
 
 Readiness checks verify metadata access and blob-directory presence. Operator-authenticated Prometheus metrics expose job counts by status, retained checkpoint count, and active worker count.
 
@@ -654,7 +685,7 @@ python3 deploy/cross_host.py \
 
 For private TLS add --ca PATH on the validation machine and --remote-ca PATH pointing to an installed CA file on both SSH hosts. The harness uses noninteractive key-based SSH, requires GNU timeout and /etc/machine-id, and terminates workers it launched. Use disposable worker IDs and revoke the three credentials after the test.
 
-Local end-to-end tests have verified the migration protocol, TLS renewal, durable token revocation and restart. An independent-host report has not yet been produced. Machine identity fingerprints are environment evidence, not cryptographic proof of distinct physical hardware.
+Local end-to-end tests have verified the migration protocol, TLS renewal, durable token revocation, restart, graceful shutdown evacuation and forced-process termination recovery. An independent-host report has not yet been produced. Machine identity fingerprints are environment evidence, not cryptographic proof of distinct physical hardware.
 
 ## Project status
 
@@ -678,8 +709,8 @@ All five workloads completed with the expected sum after a handoff between two l
 
 ### Remaining work
 
-- Broader failure injection across migration transitions, worker draining and crash/disk-full boundaries.
-- Measure scheduler effectiveness and migration costs under varied workloads and network conditions; expand fault injection.
+- Broader failure injection across migration transitions, network partitions and crash/disk-full boundaries.
+- Extend preliminary local benchmark runs across independent hosts, varied workloads and network conditions; expand fault injection.
 - Independently hosted validation runs, automatic JWT renewal, signing-key and CA rotation, and publicly trusted certificate provisioning.
 - Native interpreter sandboxing and dependency packaging.
 
@@ -687,7 +718,32 @@ Docker Compose and Kubernetes manifests include authenticated migration smoke te
 
 The current single coordinator is authoritative and persists transactional metadata in SQLite with immutable content-addressed blobs. The runtime does not yet support arbitrary process snapshots, completion-time prediction, or untrusted native guests. See [plan.md](plan.md) for the full roadmap.
 
+## Benchmarks
+
+The [benchmark suite](benchmarks/README.md) measures batch execution, native interpreter cost, durable checkpoint writes, migration timing, graceful shutdown, failed-owner recovery and placement strategies. It validates workload results and emits raw per-run JSON with environment details.
+
+```sh
+go build -o parallax-runtime .
+python3 benchmarks/run.py --runtime ./parallax-runtime --out benchmark-report.json
+go test -run '^$' -bench . -benchmem ./integration ./src/store
+```
+
+Local preliminary placement results (median of two runs, three jobs, two worker processes):
+
+| Placement | Elapsed |
+| --- | ---: |
+| Single worker | 7.09 s |
+| Manual migration | 5.23 s |
+| Restart from zero | 8.86 s |
+| Round-robin | 4.78 s |
+| Resource-aware initial placement | 4.74 s |
+| Automatic migration | 4.26 s |
+
+See the [raw data and methodology](benchmarks/README.md) for setup, limitations and lifecycle results. These are local process measurements, not independent-host or production benchmarks.
+
 ## Development
+
+Open the repository root in VS Code with the recommended Go extension (Linux or WSL). The standard Go tests appear in the Testing view and offer Run Test / Debug Test CodeLens. The workspace also includes short Test, Race, Bench, CLI and SDK tasks and a package test debug configuration.
 
 ~~~sh
 go test ./...
@@ -708,6 +764,7 @@ go test ./integration -bench=. -run='^$'
 | cli/ | TypeScript terminal interface |
 | examples/ | Runnable guest workloads |
 | integration/ | Runtime, recovery, migration and authorization tests |
+| benchmarks/ | Workload harness, methodology and raw results |
 
 ## License
 

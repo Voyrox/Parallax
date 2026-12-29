@@ -50,3 +50,6 @@ go.work.sum
 /deploy/__pycache__/
 /cross-host-report.json
 /*.token
+
+/benchmarks/__pycache__/
+/benchmark-report.json

@@ -44,6 +44,9 @@ function Help() {
             ['migration JOB_ID', 'Inspect durable migration state'],
             ['cancel-migration JOB_ID', 'Cancel an uncommitted migration'],
             ['nodes', 'List connected workers'],
+            ['node NODE', 'Inspect a worker'],
+            ['drain NODE', 'Evacuate a worker for maintenance'],
+            ['resume NODE', 'Allow assignments to a drained worker'],
             ['coordinator [flags]', 'Start the control plane and optional scheduler'],
             ['worker [flags]', 'Connect a Go execution worker'],
             ['token [flags]', 'Issue a token on the coordinator host'],
@@ -58,10 +61,11 @@ function Help() {
 function Display({command, data}: {command: string; data: Result}) {
     if (Array.isArray(data)) return <Box flexDirection="column" gap={1}>
         <Text bold>{data.length} workers</Text>
-        {data.map(node => <Box key={String(node.id)} flexDirection="column"><Box gap={1}><Badge color="cyan">{String(node.id)}</Badge><Text>{(node.languages as string[] | undefined)?.join(' · ') || 'wasm'}</Text></Box><Text dimColor>Last seen: {String(node.last_seen)}</Text><Text>Jobs: {Number(node.running_jobs || 0)} assigned · {Number(node.reserved_jobs || 0)} reserved</Text>{node.resources ? <Text dimColor>CPU: {Number((node.resources as Record<string, unknown>).cpu_percent).toFixed(1)}% · Available RAM: {(Number((node.resources as Record<string, unknown>).memory_available) / 1048576).toFixed(0)} MiB · {(node.resources as Record<string, unknown>).scope as string}</Text> : <Text dimColor>Telemetry unavailable</Text>}</Box>)}
+        {data.map(node => <Box key={String(node.id)} flexDirection="column"><Box gap={1}><Badge color={node.draining ? "yellow" : node.online ? "green" : "red"}>{String(node.id)}</Badge><Text>{node.draining ? "draining" : node.online ? "online" : "offline"}</Text><Text>{(node.languages as string[] | undefined)?.join(' · ') || 'wasm'}</Text></Box><Text dimColor>Last seen: {String(node.last_seen)}</Text><Text>Jobs: {Number(node.running_jobs || 0)} assigned · {Number(node.reserved_jobs || 0)} reserved</Text>{node.resources ? <Text dimColor>CPU: {Number((node.resources as Record<string, unknown>).cpu_percent).toFixed(1)}% · Available RAM: {(Number((node.resources as Record<string, unknown>).memory_available) / 1048576).toFixed(0)} MiB · {(node.resources as Record<string, unknown>).scope as string}</Text> : <Text dimColor>Telemetry unavailable</Text>}</Box>)}
     </Box>;
     if (command === 'whoami' || command === 'login') return <Box flexDirection="column"><StatusMessage variant="success">Connected</StatusMessage><Text>Identity: {String(data.sub)} ({String(data.role)})</Text>{data.jti ? <Text dimColor>Credential: {String(data.jti)}</Text> : null}</Box>;
     if (command === 'deploy') return <Box flexDirection="column"><StatusMessage variant="success">Deployed {String(data.name)}</StatusMessage><Text dimColor>{String(data.language)} · {String(data.digest)}</Text></Box>;
+    if ('last_seen' in data) return <Box flexDirection="column" gap={1}><Badge color={data.draining ? "yellow" : data.online ? "green" : "red"}>{data.draining ? "Draining" : data.online ? "Online" : "Offline"}</Badge><Text bold>{String(data.id)}</Text><Text>{Number(data.running_jobs || 0)} assigned · {Number(data.reserved_jobs || 0)} reserved</Text><Text dimColor>Last seen: {String(data.last_seen)}</Text></Box>;
     if ('job_id' in data) return <Box flexDirection="column"><Badge color="cyan">{String(data.status)}</Badge><Text>{String(data.source)} → {String(data.destination)}</Text><Text>Migration: {String(data.id)}</Text><Text>Checkpoint: {String(data.sequence)} · Generation: {String(data.generation)}</Text>{data.error ? <Text color="red">{String(data.error)}</Text> : null}</Box>;
     if ('id' in data) {
         return <Box flexDirection="column" gap={1}><Box gap={1}><Badge color={data.status === 'failed' ? 'red' : 'cyan'}>{String(data.status)}</Badge><Text bold>{String(data.id)}</Text></Box>
@@ -140,7 +144,7 @@ async function run() {
         return;
     }
     if (command === 'logout') { await clearProfile(); console.log(machine ? '{"status":"logged out"}' : 'Logged out'); return; }
-    if (!['whoami', 'deploy', 'run', 'inspect', 'migrate', 'recover', 'migration', 'cancel-migration', 'nodes'].includes(command)) throw new Error('Unknown command: ' + command);
+    if (!['whoami', 'deploy', 'run', 'inspect', 'migrate', 'recover', 'migration', 'cancel-migration', 'nodes', 'node', 'drain', 'resume'].includes(command)) throw new Error('Unknown command: ' + command);
     const action = async () => request(args, await connection());
     if (machine || !process.stdout.isTTY) console.log(JSON.stringify(await action(), null, 2));
     else await render(<Task command={command} action={action}/>).waitUntilExit();

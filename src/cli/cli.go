@@ -25,7 +25,7 @@ import (
 
 func Execute(ctx context.Context, args []string) error {
 	if len(args) == 0 {
-		return errors.New("usage: parallax coordinator|worker|token|cert|storage|whoami|deploy|run|inspect|migrate|recover|migration|cancel-migration|nodes")
+		return errors.New("usage: parallax coordinator|worker|token|cert|storage|whoami|deploy|run|inspect|migrate|recover|migration|cancel-migration|nodes|node|drain|resume")
 	}
 	if args[0] == "coordinator" {
 		return coordinator(ctx, args[1:])
@@ -95,6 +95,18 @@ func Execute(ctx context.Context, args []string) error {
 			requestID = args[3]
 		}
 		result, err = client.RequestMigration(ctx, args[1], args[2], requestID, args[0] == "recover")
+	case "node", "drain", "resume":
+		if len(args) != 2 {
+			return errors.New("usage: parallax " + args[0] + " NODE")
+		}
+		switch args[0] {
+		case "node":
+			result, err = client.Node(ctx, args[1])
+		case "drain":
+			result, err = client.Drain(ctx, args[1])
+		case "resume":
+			result, err = client.Resume(ctx, args[1])
+		}
 	case "nodes":
 		if len(args) != 1 {
 			return errors.New("usage: parallax nodes")
@@ -129,6 +141,8 @@ func coordinator(ctx context.Context, args []string) error {
 	config := scheduler.Default()
 	fs.StringVar(&config.Placement, "placement", config.Placement, "least-jobs, round-robin or capacity")
 	fs.BoolVar(&config.Auto, "auto-migrate", false, "automatically relocate overloaded workers")
+	fs.BoolVar(&config.AutoRecover, "auto-recover", false, "automatically recover jobs from expired workers")
+	fs.DurationVar(&config.RecoveryBackoff, "recovery-backoff", config.RecoveryBackoff, "minimum retry delay for failed drain or recovery")
 	fs.DurationVar(&config.Cooldown, "migration-cooldown", config.Cooldown, "minimum time between migrations of a job")
 	fs.DurationVar(&config.Dwell, "migration-dwell", config.Dwell, "minimum age of a checkpointed job")
 	fs.IntVar(&config.Budget, "migration-budget", config.Budget, "maximum concurrent migrations")
@@ -213,8 +227,8 @@ func coordinator(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	slog.Info("coordinator started", "listen", ln.Addr(), "placement", config.Placement, "auto_migrate", config.Auto)
-	if config.Auto {
+	slog.Info("coordinator started", "listen", ln.Addr(), "placement", config.Placement, "auto_migrate", config.Auto, "auto_recover", config.AutoRecover)
+	{
 		schedulerCtx, stop := context.WithCancel(ctx)
 		done := make(chan struct{})
 		defer func() { stop(); <-done }()
@@ -231,7 +245,7 @@ func coordinator(ctx context.Context, args []string) error {
 					if err != nil {
 						slog.Error("scheduler", "error", err)
 					} else if decision != nil {
-						slog.Info("automatic migration", "job", decision.JobID, "source", decision.Source, "target", decision.Target, "score_improvement", decision.Improvement, "request_id", decision.RequestID)
+						slog.Info("scheduled migration", "reason", decision.Reason, "job", decision.JobID, "source", decision.Source, "target", decision.Target, "score_improvement", decision.Improvement, "request_id", decision.RequestID)
 					}
 				}
 			}
@@ -270,6 +284,7 @@ func runWorker(ctx context.Context, args []string) error {
 	url := fs.String("url", env("PARALLAX_URL", "http://127.0.0.1:8080"), "coordinator URL")
 	interval := fs.Duration("interval", 250*time.Millisecond, "poll interval")
 	timeout := fs.Duration("step-timeout", 2*time.Second, "maximum step time")
+	drain := fs.Duration("drain-timeout", 30*time.Second, "maximum graceful shutdown time; 0 disables draining")
 	native := fs.Bool("allow-native-guest", false, "execute trusted JavaScript, TypeScript and Python with worker privileges")
 	memory := fs.Uint("wasm-memory-pages", 256, "maximum Wasm linear memory pages (64 KiB each)")
 	cache := fs.Int("wasm-cache", 64, "maximum cached compiled modules")
@@ -278,7 +293,7 @@ func runWorker(ctx context.Context, args []string) error {
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	if *id == "" || *interval <= 0 || *timeout <= 0 || *interval+*timeout >= 15*time.Second || *memory < 1 || *memory > 4096 || *cache < 1 || *cache > 256 || *nodeHeap < 16 || *nodeHeap > 4096 || *pythonMemory < 16 || *pythonMemory > 4096 {
+	if *id == "" || *interval <= 0 || *timeout <= 0 || *drain < 0 || *drain > 10*time.Minute || *interval+*timeout >= 15*time.Second || *memory < 1 || *memory > 4096 || *cache < 1 || *cache > 256 || *nodeHeap < 16 || *nodeHeap > 4096 || *pythonMemory < 16 || *pythonMemory > 4096 {
 		return errors.New("worker requires --id, positive interval + timeout below 15s, memory pages 1–4096, cache entries 1–256 and native memory limits 16–4096 MiB")
 	}
 	credential, err := readToken()
@@ -296,7 +311,7 @@ func runWorker(ctx context.Context, args []string) error {
 	if identity.Role != "local" && (identity.Role != auth.Worker || identity.Subject != *id) {
 		return errors.New("worker token must match worker ID")
 	}
-	w := worker.Worker{ID: *id, Client: client, Interval: *interval, StepTimeout: *timeout, AllowNativeGuest: *native, WasmMemoryPages: uint32(*memory), WasmCache: *cache, NodeHeapMB: *nodeHeap, PythonMemoryMB: *pythonMemory}
+	w := worker.Worker{ID: *id, Client: client, Interval: *interval, StepTimeout: *timeout, DrainTimeout: *drain, AllowNativeGuest: *native, WasmMemoryPages: uint32(*memory), WasmCache: *cache, NodeHeapMB: *nodeHeap, PythonMemoryMB: *pythonMemory}
 	slog.Info("worker started", "id", *id)
 	return w.Run(ctx)
 }

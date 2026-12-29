@@ -2,7 +2,7 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {Parallax, APIError, decodeResult} from './client.ts';
 
-test('fetch client submits JSON bytes with authentication and refuses insecure origins', async () => {
+test('SDK requests', async () => {
     const calls = [];
     const client = new Parallax('https://runtime.example.com', 'secret', async (url, options) => {
         calls.push([url, options]);
@@ -28,6 +28,12 @@ test('fetch client submits JSON bytes with authentication and refuses insecure o
     assert.equal(calls[2][0],'https://runtime.example.com/v1/jobs/abc/migration');
     assert.equal(calls[3][0],'https://runtime.example.com/v1/jobs/abc/migration/cancel');
     assert.equal(calls[4][0],'https://runtime.example.com/v1/jobs/abc/recover');
+    await client.node('node-b');
+    await client.drain('node-b');
+    await client.resume('node-b');
+    assert.equal(calls[5][0],'https://runtime.example.com/v1/nodes/node-b/status');
+    assert.equal(calls[6][0],'https://runtime.example.com/v1/nodes/node-b/drain');
+    assert.equal(calls[7][0],'https://runtime.example.com/v1/nodes/node-b/resume');
     assert.equal(decodeResult({result:Buffer.from('125').toString('base64')}),125);
     const bad = new Parallax('https://runtime.example.com','secret',async()=>new Response('',{status:403}));
     await assert.rejects(bad.job('abc'), error => error instanceof APIError && error.status === 403);

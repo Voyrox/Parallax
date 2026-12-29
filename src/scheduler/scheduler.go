@@ -16,25 +16,27 @@ const (
 )
 
 type Config struct {
-	Placement string
-	Auto      bool
-	Freshness time.Duration
-	Cooldown  time.Duration
-	Dwell     time.Duration
-	Samples   int
-	Budget    int
-	Margin    float64
+	Placement       string
+	Auto            bool
+	AutoRecover     bool
+	RecoveryBackoff time.Duration
+	Freshness       time.Duration
+	Cooldown        time.Duration
+	Dwell           time.Duration
+	Samples         int
+	Budget          int
+	Margin          float64
 }
 
 func Default() Config {
-	return Config{Placement: LeastJobs, Freshness: 8 * time.Second, Cooldown: 60 * time.Second, Dwell: 10 * time.Second, Samples: 3, Budget: 1, Margin: 0.75}
+	return Config{Placement: LeastJobs, RecoveryBackoff: 5 * time.Second, Freshness: 8 * time.Second, Cooldown: 60 * time.Second, Dwell: 10 * time.Second, Samples: 3, Budget: 1, Margin: 0.75}
 }
 
 func (c Config) Validate() error {
 	if c.Placement != LeastJobs && c.Placement != RoundRobin && c.Placement != Capacity {
 		return errors.New("invalid placement policy")
 	}
-	if c.Freshness <= 0 || c.Freshness >= 30*time.Second || c.Cooldown <= 0 || c.Dwell <= 0 || c.Samples < 2 || c.Samples > 20 || c.Budget < 1 || c.Budget > 100 || math.IsNaN(c.Margin) || math.IsInf(c.Margin, 0) || c.Margin <= 0 || c.Margin > 1 {
+	if c.Freshness <= 0 || c.Freshness >= core.HeartbeatTTL || c.RecoveryBackoff <= 0 || c.RecoveryBackoff > time.Hour || c.Cooldown <= 0 || c.Dwell <= 0 || c.Samples < 2 || c.Samples > 20 || c.Budget < 1 || c.Budget > 100 || math.IsNaN(c.Margin) || math.IsInf(c.Margin, 0) || c.Margin <= 0 || c.Margin > 1 {
 		return errors.New("invalid scheduler configuration")
 	}
 	return nil
@@ -62,6 +64,7 @@ type Decision struct {
 	Improvement float64
 	TargetScore float64
 	RequestID   string
+	Reason      string
 }
 
 type observation struct {
@@ -88,7 +91,7 @@ func fresh(w Worker, now time.Time, c Config) bool {
 }
 
 func eligible(w Worker, language string, now time.Time) bool {
-	return !w.Node.LastSeen.After(now) && now.Sub(w.Node.LastSeen) < 30*time.Second && core.Supports(w.Node.Languages, language)
+	return !w.Node.Draining && !w.Node.LastSeen.After(now) && now.Sub(w.Node.LastSeen) < core.HeartbeatTTL && core.Supports(w.Node.Languages, language)
 }
 
 func pressure(w Worker) float64 {
@@ -162,7 +165,7 @@ func (p *Policy) Relocate(workers []Worker, jobs []Job, now time.Time, active in
 	current := map[string]Worker{}
 	for _, w := range workers {
 		id := w.Node.ID
-		if !fresh(w, now, p.Config) || now.Sub(w.Node.LastSeen) >= 30*time.Second {
+		if !fresh(w, now, p.Config) || now.Sub(w.Node.LastSeen) >= core.HeartbeatTTL || w.Node.Draining {
 			delete(p.observations, id)
 			continue
 		}

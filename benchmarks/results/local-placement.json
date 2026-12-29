@@ -1,0 +1,546 @@
+{
+  "environment": {
+    "platform": "Linux",
+    "architecture": "x86_64",
+    "kernel": "6.18.64",
+    "cpu_count": 9,
+    "python": "3.12.16",
+    "runtime_sha256": "087a9100be6f9da75ba10690c82c260ddfec40c7936aa4bb6172125a09595aae",
+    "topology": "two worker processes and one coordinator on one host, loopback TLS"
+  },
+  "parameters": {
+    "jobs": 3,
+    "limit": 12000,
+    "interval_ms": 15,
+    "poll_ms": 25,
+    "repetitions": 2
+  },
+  "summary": {
+    "local": {
+      "median_elapsed_ms": 7089.082960500036,
+      "min_elapsed_ms": 7060.196025000096,
+      "max_elapsed_ms": 7117.969895999977,
+      "median_jobs_per_second": 0.4231929335150716
+    },
+    "manual": {
+      "median_elapsed_ms": 5233.11084650004,
+      "min_elapsed_ms": 5151.3328510000065,
+      "max_elapsed_ms": 5314.888842000073,
+      "median_jobs_per_second": 0.5734128092149589
+    },
+    "restart": {
+      "median_elapsed_ms": 8859.311955999829,
+      "min_elapsed_ms": 8551.01539799989,
+      "max_elapsed_ms": 9167.608513999767,
+      "median_jobs_per_second": 0.33903731609880283
+    },
+    "round-robin": {
+      "median_elapsed_ms": 4779.004347499949,
+      "min_elapsed_ms": 4755.962284999896,
+      "max_elapsed_ms": 4802.046410000003,
+      "median_jobs_per_second": 0.6277604129698466
+    },
+    "capacity": {
+      "median_elapsed_ms": 4742.097348499783,
+      "min_elapsed_ms": 4605.977717999849,
+      "max_elapsed_ms": 4878.216978999717,
+      "median_jobs_per_second": 0.6331531527494194
+    },
+    "auto": {
+      "median_elapsed_ms": 4256.601751000062,
+      "min_elapsed_ms": 4176.331662999928,
+      "max_elapsed_ms": 4336.871839000196,
+      "median_jobs_per_second": 0.7050382919142077
+    }
+  },
+  "runs": [
+    {
+      "scenario": "local",
+      "elapsed_ms": 7117.969895999977,
+      "jobs_per_second": 0.4214684866377257,
+      "completion_ms": [
+        7117.959945999701,
+        7080.194150999887,
+        7111.712769000405
+      ],
+      "p50_ms": 7111.712769000405,
+      "p95_ms": 7117.959945999701,
+      "p99_ms": 7117.959945999701,
+      "checkpoints": 360,
+      "wasted_committed_steps": 0,
+      "migrations": [],
+      "owners": {
+        "a": 3,
+        "b": 0
+      },
+      "initial_telemetry": {
+        "a": {
+          "cpu_percent": 5.797101449275366,
+          "memory_available": 8401981440,
+          "memory_total": 10451402752,
+          "scope": "host"
+        },
+        "b": {
+          "cpu_percent": 5.803571428571431,
+          "memory_available": 8401981440,
+          "memory_total": 10451402752,
+          "scope": "host"
+        }
+      },
+      "repetition": 1
+    },
+    {
+      "scenario": "manual",
+      "elapsed_ms": 5314.888842000073,
+      "jobs_per_second": 0.5644520683655643,
+      "completion_ms": [
+        3341.0515949999535,
+        5311.951592999776,
+        5308.761643999787
+      ],
+      "p50_ms": 5308.761643999787,
+      "p95_ms": 5311.951592999776,
+      "p99_ms": 5311.951592999776,
+      "checkpoints": 360,
+      "wasted_committed_steps": 0,
+      "migrations": [
+        {
+          "source": "a",
+          "target": "b",
+          "recovery": false,
+          "sequence": 25,
+          "state_bytes": 12,
+          "prepare_to_dispatch_ms": 27.808,
+          "prepare_to_commit_ms": 29.493,
+          "destination_prepare_ms": 10.056000000000001
+        }
+      ],
+      "owners": {
+        "a": 2,
+        "b": 1
+      },
+      "initial_telemetry": {
+        "a": {
+          "cpu_percent": 5.6478405315614655,
+          "memory_available": 8411648000,
+          "memory_total": 10451402752,
+          "scope": "host"
+        },
+        "b": {
+          "cpu_percent": 5.641592920353977,
+          "memory_available": 8411648000,
+          "memory_total": 10451402752,
+          "scope": "host"
+        }
+      },
+      "action_after_ms": 1397.0570639999096,
+      "repetition": 1
+    },
+    {
+      "scenario": "restart",
+      "elapsed_ms": 9167.608513999767,
+      "jobs_per_second": 0.32723910444242127,
+      "completion_ms": [
+        9131.281874999786,
+        9164.028044000133,
+        9160.453555000004
+      ],
+      "p50_ms": 9160.453555000004,
+      "p95_ms": 9164.028044000133,
+      "p99_ms": 9164.028044000133,
+      "checkpoints": 360,
+      "wasted_committed_steps": 73,
+      "migrations": [],
+      "owners": {
+        "a": 0,
+        "b": 3
+      },
+      "initial_telemetry": {
+        "a": {
+          "cpu_percent": 8.061002178649234,
+          "memory_available": 8415141888,
+          "memory_total": 10451402752,
+          "scope": "host"
+        },
+        "b": {
+          "cpu_percent": 8.066298342541433,
+          "memory_available": 8415141888,
+          "memory_total": 10451402752,
+          "scope": "host"
+        }
+      },
+      "action_after_ms": 1540.6316280000283,
+      "repetition": 1
+    },
+    {
+      "scenario": "round-robin",
+      "elapsed_ms": 4755.962284999896,
+      "jobs_per_second": 0.630787172022342,
+      "completion_ms": [
+        4755.955522000022,
+        2459.5307320000757,
+        4748.242617999949
+      ],
+      "p50_ms": 4748.242617999949,
+      "p95_ms": 4755.955522000022,
+      "p99_ms": 4755.955522000022,
+      "checkpoints": 360,
+      "wasted_committed_steps": 0,
+      "migrations": [],
+      "owners": {
+        "a": 2,
+        "b": 1
+      },
+      "initial_telemetry": {
+        "a": {
+          "cpu_percent": 6.80803571428571,
+          "memory_available": 8412594176,
+          "memory_total": 10451402752,
+          "scope": "host"
+        },
+        "b": {
+          "cpu_percent": 6.695938529088918,
+          "memory_available": 8412594176,
+          "memory_total": 10451402752,
+          "scope": "host"
+        }
+      },
+      "repetition": 1
+    },
+    {
+      "scenario": "capacity",
+      "elapsed_ms": 4605.977717999849,
+      "jobs_per_second": 0.6513275103950684,
+      "completion_ms": [
+        4605.9705140000915,
+        2341.0778859997663,
+        4599.775540999872
+      ],
+      "p50_ms": 4599.775540999872,
+      "p95_ms": 4605.9705140000915,
+      "p99_ms": 4605.9705140000915,
+      "checkpoints": 360,
+      "wasted_committed_steps": 0,
+      "migrations": [],
+      "owners": {
+        "a": 1,
+        "b": 2
+      },
+      "initial_telemetry": {
+        "a": {
+          "cpu_percent": 5.139664804469268,
+          "memory_available": 8418136064,
+          "memory_total": 10451402752,
+          "scope": "host"
+        },
+        "b": {
+          "cpu_percent": 4.8618784530386705,
+          "memory_available": 8417619968,
+          "memory_total": 10451402752,
+          "scope": "host"
+        }
+      },
+      "repetition": 1
+    },
+    {
+      "scenario": "auto",
+      "elapsed_ms": 4336.871839000196,
+      "jobs_per_second": 0.6917428301712525,
+      "completion_ms": [
+        4336.863884000195,
+        4333.776221999869,
+        3203.4541810003248
+      ],
+      "p50_ms": 4333.776221999869,
+      "p95_ms": 4336.863884000195,
+      "p99_ms": 4336.863884000195,
+      "checkpoints": 360,
+      "wasted_committed_steps": 0,
+      "migrations": [
+        {
+          "source": "a",
+          "target": "b",
+          "recovery": false,
+          "sequence": 77,
+          "state_bytes": 12,
+          "prepare_to_dispatch_ms": 37.536,
+          "prepare_to_commit_ms": 38.953,
+          "destination_prepare_ms": 19.294999999999998
+        },
+        {
+          "source": "a",
+          "target": "b",
+          "recovery": false,
+          "sequence": 21,
+          "state_bytes": 12,
+          "prepare_to_dispatch_ms": 28.639000000000003,
+          "prepare_to_commit_ms": 30.182000000000002,
+          "destination_prepare_ms": 10.626999999999999
+        }
+      ],
+      "owners": {
+        "a": 1,
+        "b": 2
+      },
+      "initial_telemetry": {
+        "a": {
+          "cpu_percent": 5.875831485587579,
+          "memory_available": 8414683136,
+          "memory_total": 10451402752,
+          "scope": "host"
+        },
+        "b": {
+          "cpu_percent": 5.986696230598665,
+          "memory_available": 8414683136,
+          "memory_total": 10451402752,
+          "scope": "host"
+        }
+      },
+      "repetition": 1
+    },
+    {
+      "scenario": "local",
+      "elapsed_ms": 7060.196025000096,
+      "jobs_per_second": 0.42491738039241755,
+      "completion_ms": [
+        7060.188690999894,
+        7056.868964999921,
+        7019.501017000039
+      ],
+      "p50_ms": 7056.868964999921,
+      "p95_ms": 7060.188690999894,
+      "p99_ms": 7060.188690999894,
+      "checkpoints": 360,
+      "wasted_committed_steps": 0,
+      "migrations": [],
+      "owners": {
+        "a": 3,
+        "b": 0
+      },
+      "initial_telemetry": {
+        "a": {
+          "cpu_percent": 6.333333333333336,
+          "memory_available": 8419942400,
+          "memory_total": 10451402752,
+          "scope": "host"
+        },
+        "b": {
+          "cpu_percent": 6.312292358803983,
+          "memory_available": 8419942400,
+          "memory_total": 10451402752,
+          "scope": "host"
+        }
+      },
+      "repetition": 2
+    },
+    {
+      "scenario": "manual",
+      "elapsed_ms": 5151.3328510000065,
+      "jobs_per_second": 0.5823735500643533,
+      "completion_ms": [
+        3290.497720000076,
+        5148.48129999973,
+        5109.685259000344
+      ],
+      "p50_ms": 5109.685259000344,
+      "p95_ms": 5148.48129999973,
+      "p99_ms": 5148.48129999973,
+      "checkpoints": 360,
+      "wasted_committed_steps": 0,
+      "migrations": [
+        {
+          "source": "a",
+          "target": "b",
+          "recovery": false,
+          "sequence": 25,
+          "state_bytes": 12,
+          "prepare_to_dispatch_ms": 22.499000000000002,
+          "prepare_to_commit_ms": 23.695,
+          "destination_prepare_ms": 4.289000000000001
+        }
+      ],
+      "owners": {
+        "a": 2,
+        "b": 1
+      },
+      "initial_telemetry": {
+        "a": {
+          "cpu_percent": 5.384615384615388,
+          "memory_available": 8415109120,
+          "memory_total": 10451402752,
+          "scope": "host"
+        },
+        "b": {
+          "cpu_percent": 5.286343612334798,
+          "memory_available": 8415109120,
+          "memory_total": 10451402752,
+          "scope": "host"
+        }
+      },
+      "action_after_ms": 1416.2020690000645,
+      "repetition": 2
+    },
+    {
+      "scenario": "restart",
+      "elapsed_ms": 8551.01539799989,
+      "jobs_per_second": 0.35083552775518445,
+      "completion_ms": [
+        8551.006871000027,
+        8547.59614500017,
+        8510.502259999612
+      ],
+      "p50_ms": 8547.59614500017,
+      "p95_ms": 8551.006871000027,
+      "p99_ms": 8551.006871000027,
+      "checkpoints": 360,
+      "wasted_committed_steps": 72,
+      "migrations": [],
+      "owners": {
+        "a": 0,
+        "b": 3
+      },
+      "initial_telemetry": {
+        "a": {
+          "cpu_percent": 5.980066445182719,
+          "memory_available": 8412549120,
+          "memory_total": 10451402752,
+          "scope": "host"
+        },
+        "b": {
+          "cpu_percent": 5.9933407325194255,
+          "memory_available": 8412549120,
+          "memory_total": 10451402752,
+          "scope": "host"
+        }
+      },
+      "action_after_ms": 1407.63103900008,
+      "repetition": 2
+    },
+    {
+      "scenario": "round-robin",
+      "elapsed_ms": 4802.046410000003,
+      "jobs_per_second": 0.6247336539173511,
+      "completion_ms": [
+        4802.03901699997,
+        2472.248316999867,
+        4796.325840000009
+      ],
+      "p50_ms": 4796.325840000009,
+      "p95_ms": 4802.03901699997,
+      "p99_ms": 4802.03901699997,
+      "checkpoints": 360,
+      "wasted_committed_steps": 0,
+      "migrations": [],
+      "owners": {
+        "a": 2,
+        "b": 1
+      },
+      "initial_telemetry": {
+        "a": {
+          "cpu_percent": 6.63716814159292,
+          "memory_available": 8417591296,
+          "memory_total": 10451402752,
+          "scope": "host"
+        },
+        "b": {
+          "cpu_percent": 7.03296703296703,
+          "memory_available": 8417591296,
+          "memory_total": 10451402752,
+          "scope": "host"
+        }
+      },
+      "repetition": 2
+    },
+    {
+      "scenario": "capacity",
+      "elapsed_ms": 4878.216978999717,
+      "jobs_per_second": 0.6149787951037703,
+      "completion_ms": [
+        4878.209374999642,
+        2387.630100000024,
+        4872.615257999769
+      ],
+      "p50_ms": 4872.615257999769,
+      "p95_ms": 4878.209374999642,
+      "p99_ms": 4878.209374999642,
+      "checkpoints": 360,
+      "wasted_committed_steps": 0,
+      "migrations": [],
+      "owners": {
+        "a": 2,
+        "b": 1
+      },
+      "initial_telemetry": {
+        "a": {
+          "cpu_percent": 6.020066889632103,
+          "memory_available": 8412372992,
+          "memory_total": 10451402752,
+          "scope": "host"
+        },
+        "b": {
+          "cpu_percent": 6.020066889632103,
+          "memory_available": 8412372992,
+          "memory_total": 10451402752,
+          "scope": "host"
+        }
+      },
+      "repetition": 2
+    },
+    {
+      "scenario": "auto",
+      "elapsed_ms": 4176.331662999928,
+      "jobs_per_second": 0.7183337536571629,
+      "completion_ms": [
+        4142.299902000104,
+        4173.0383109998,
+        3181.0246689997257
+      ],
+      "p50_ms": 4142.299902000104,
+      "p95_ms": 4173.0383109998,
+      "p99_ms": 4173.0383109998,
+      "checkpoints": 360,
+      "wasted_committed_steps": 0,
+      "migrations": [
+        {
+          "source": "a",
+          "target": "b",
+          "recovery": false,
+          "sequence": 71,
+          "state_bytes": 12,
+          "prepare_to_dispatch_ms": 20.907,
+          "prepare_to_commit_ms": 22.325000000000003,
+          "destination_prepare_ms": 3.053
+        },
+        {
+          "source": "a",
+          "target": "b",
+          "recovery": false,
+          "sequence": 21,
+          "state_bytes": 12,
+          "prepare_to_dispatch_ms": 44.578,
+          "prepare_to_commit_ms": 46.427,
+          "destination_prepare_ms": 26.338
+        }
+      ],
+      "owners": {
+        "a": 1,
+        "b": 2
+      },
+      "initial_telemetry": {
+        "a": {
+          "cpu_percent": 5.3215077605321515,
+          "memory_available": 8412971008,
+          "memory_total": 10451402752,
+          "scope": "host"
+        },
+        "b": {
+          "cpu_percent": 5.1876379690949275,
+          "memory_available": 8412971008,
+          "memory_total": 10451402752,
+          "scope": "host"
+        }
+      },
+      "repetition": 2
+    }
+  ]
+}

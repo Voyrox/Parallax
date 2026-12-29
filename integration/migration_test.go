@@ -143,7 +143,7 @@ func TestMigration(t *testing.T) {
 	}
 }
 
-func TestLostResponseAndConflictingSequence(t *testing.T) {
+func TestStaleCommit(t *testing.T) {
 	ctx := context.Background()
 	s, err := store.Open(t.TempDir())
 	if err != nil {
@@ -184,7 +184,7 @@ func TestCorruptState(t *testing.T) {
 	}
 }
 
-func TestDirectoryLock(t *testing.T) {
+func TestLock(t *testing.T) {
 	dir := t.TempDir()
 	s, err := store.Open(dir)
 	if err != nil {

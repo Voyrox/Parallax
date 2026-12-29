@@ -2,7 +2,7 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import gateway from './index.ts';
 
-test('gateway authenticates callers, restricts input, submits work and projects job output', async () => {
+test('Worker gateway', async () => {
     const token = 'x'.repeat(48);
     const env = {PARALLAX_URL:'https://runtime.example.com',PARALLAX_TOKEN:'operator',GATEWAY_TOKEN:token,PARALLAX_MODULE:'a'.repeat(64)};
     const original = globalThis.fetch;

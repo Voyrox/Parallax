@@ -33,26 +33,39 @@ CREATE UNIQUE INDEX migrations_active ON migrations(job_id) WHERE status IN ('re
 CREATE INDEX migrations_destination ON migrations(destination,status,created_at);
 `
 const migrationColumns = "id,job_id,request_id,source,destination,generation,sequence,state_digest,status,recovery,created_at,updated_at,deadline,error"
+const migrationReadColumns = migrationColumns + ",preparing_at,committed_at,activated_at,resumed_at"
 
 func scanMigration(row rowScanner) (core.Migration, error) {
 	var m core.Migration
 	var created, updated, deadline int64
-	err := row.Scan(&m.ID, &m.JobID, &m.RequestID, &m.Source, &m.Destination, &m.Generation, &m.Sequence, &m.StateDigest, &m.Status, &m.Recovery, &created, &updated, &deadline, &m.Error)
+	var preparing, committed, activated, resumed sql.NullInt64
+	err := row.Scan(&m.ID, &m.JobID, &m.RequestID, &m.Source, &m.Destination, &m.Generation, &m.Sequence, &m.StateDigest, &m.Status, &m.Recovery, &created, &updated, &deadline, &m.Error, &preparing, &committed, &activated, &resumed)
 	if errors.Is(err, sql.ErrNoRows) {
 		return m, ErrNotFound
 	}
 	m.CreatedAt = time.Unix(0, created).UTC()
 	m.UpdatedAt = time.Unix(0, updated).UTC()
 	m.Deadline = time.Unix(0, deadline).UTC()
+	convert := func(n sql.NullInt64) *time.Time {
+		if !n.Valid {
+			return nil
+		}
+		at := time.Unix(0, n.Int64).UTC()
+		return &at
+	}
+	m.PreparingAt = convert(preparing)
+	m.CommittedAt = convert(committed)
+	m.ActivatedAt = convert(activated)
+	m.ResumedAt = convert(resumed)
 	return m, err
 }
 
 func currentMigration(tx *sql.Tx, id string) (core.Migration, error) {
-	return scanMigration(tx.QueryRow("SELECT "+migrationColumns+" FROM migrations WHERE job_id=? AND status IN ('requested','preparing','committed','activated')", id))
+	return scanMigration(tx.QueryRow("SELECT "+migrationReadColumns+" FROM migrations WHERE job_id=? AND status IN ('requested','preparing','committed','activated')", id))
 }
 
 func saveMigration(tx *sql.Tx, m core.Migration, now time.Time) error {
-	_, err := tx.Exec("UPDATE migrations SET sequence=?,state_digest=?,status=?,updated_at=?,deadline=?,error=? WHERE id=?", m.Sequence, m.StateDigest, m.Status, now.UnixNano(), m.Deadline.UnixNano(), m.Error, m.ID)
+	_, err := tx.Exec("UPDATE migrations SET sequence=?,state_digest=?,status=?,updated_at=?,deadline=?,error=?,preparing_at=CASE WHEN ?='preparing' THEN COALESCE(preparing_at,?) ELSE preparing_at END,committed_at=CASE WHEN ?='committed' THEN COALESCE(committed_at,?) ELSE committed_at END,resumed_at=CASE WHEN ?='completed' THEN COALESCE(resumed_at,?) ELSE resumed_at END WHERE id=?", m.Sequence, m.StateDigest, m.Status, now.UnixNano(), m.Deadline.UnixNano(), m.Error, m.Status, now.UnixNano(), m.Status, now.UnixNano(), m.Status, now.UnixNano(), m.ID)
 	return err
 }
 
@@ -74,7 +87,7 @@ func (s *Store) assignment(tx *sql.Tx, j jobRecord, node string) (core.Assignmen
 	if err := tx.QueryRow("SELECT name,digest,language,blob FROM modules WHERE digest=?", j.Module).Scan(&m.Name, &m.Digest, &m.Language, &blob); err != nil {
 		return out, err
 	}
-	if !s.eligible(node, m.Language) {
+	if !s.available(node) || !core.Supports(s.nodes[node].Languages, m.Language) {
 		return out, ErrConflict
 	}
 	var err error
@@ -118,7 +131,7 @@ func (s *Store) requestMigration(tx *sql.Tx, id, target, requestID string, recov
 	}
 	previous := j
 	if requestID != "" {
-		existing, err := scanMigration(tx.QueryRow("SELECT "+migrationColumns+" FROM migrations WHERE job_id=? AND request_id=?", id, requestID))
+		existing, err := scanMigration(tx.QueryRow("SELECT "+migrationReadColumns+" FROM migrations WHERE job_id=? AND request_id=?", id, requestID))
 		if err == nil {
 			if existing.Destination != target || existing.Recovery != recovery {
 				return ErrConflict
@@ -174,7 +187,11 @@ func (s *Store) requestMigration(tx *sql.Tx, id, target, requestID string, recov
 	if recovery {
 		status = core.MigrationPreparing
 	}
-	_, err = tx.Exec("INSERT INTO migrations("+migrationColumns+") VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)", hex.EncodeToString(random), j.ID, requestID, j.Owner, target, j.Generation, j.Sequence, j.StateDigest, status, recovery, now.UnixNano(), now.UnixNano(), now.Add(migrationTimeout).UnixNano(), "")
+	var preparing any
+	if recovery {
+		preparing = now.UnixNano()
+	}
+	_, err = tx.Exec("INSERT INTO migrations("+migrationColumns+",preparing_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", hex.EncodeToString(random), j.ID, requestID, j.Owner, target, j.Generation, j.Sequence, j.StateDigest, status, recovery, now.UnixNano(), now.UnixNano(), now.Add(migrationTimeout).UnixNano(), "", preparing)
 	if err != nil {
 		return err
 	}
@@ -193,7 +210,7 @@ func (s *Store) Migration(id string) (core.Migration, error) {
 	}
 	err := s.transaction(func(tx *sql.Tx) error {
 		var err error
-		out, err = scanMigration(tx.QueryRow("SELECT "+migrationColumns+" FROM migrations WHERE job_id=? ORDER BY created_at DESC,id DESC LIMIT 1", id))
+		out, err = scanMigration(tx.QueryRow("SELECT "+migrationReadColumns+" FROM migrations WHERE job_id=? ORDER BY created_at DESC,id DESC LIMIT 1", id))
 		return err
 	})
 	return out, err
@@ -233,7 +250,10 @@ func (s *Store) Preparation(node string) (core.Preparation, error) {
 		if !s.available(node) {
 			return ErrConflict
 		}
-		m, err := scanMigration(tx.QueryRow("SELECT "+migrationColumns+" FROM migrations WHERE destination=? AND status='preparing' ORDER BY created_at,id LIMIT 1", node))
+		if s.nodes[node].Draining {
+			return ErrNotFound
+		}
+		m, err := scanMigration(tx.QueryRow("SELECT "+migrationReadColumns+" FROM migrations WHERE destination=? AND status='preparing' ORDER BY created_at,id LIMIT 1", node))
 		if err != nil {
 			return err
 		}
@@ -263,7 +283,7 @@ func (s *Store) Prepared(id string, req core.PreparedRequest) (core.Migration, e
 		return out, err
 	}
 	err := s.transaction(func(tx *sql.Tx) error {
-		m, err := scanMigration(tx.QueryRow("SELECT "+migrationColumns+" FROM migrations WHERE id=?", id))
+		m, err := scanMigration(tx.QueryRow("SELECT "+migrationReadColumns+" FROM migrations WHERE id=?", id))
 		if err != nil {
 			return err
 		}
@@ -314,8 +334,8 @@ func (s *Store) Prepared(id string, req core.PreparedRequest) (core.Migration, e
 		if err = saveMigration(tx, m, m.UpdatedAt); err != nil {
 			return err
 		}
-		out = m
-		return nil
+		out, err = scanMigration(tx.QueryRow("SELECT "+migrationReadColumns+" FROM migrations WHERE id=?", m.ID))
+		return err
 	})
 	return out, err
 }

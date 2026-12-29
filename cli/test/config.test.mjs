@@ -5,7 +5,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {coordinatorURL, saveProfile, readProfile, clearProfile, connection, configPath} from '../dist/config.js';
 
-test('remote endpoints require HTTPS and saved tokens stay bound to their endpoint', async () => {
+test('TLS and profiles', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'parallax-cli-'));
     process.env.XDG_CONFIG_HOME = dir;
     delete process.env.PARALLAX_URL;

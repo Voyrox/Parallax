@@ -17,7 +17,7 @@ import (
 	"github.com/Voyrox/Parallax/src/store"
 )
 
-func TestAuthenticatedWorkers(t *testing.T) {
+func TestAuth(t *testing.T) {
 	ctx := context.Background()
 	dir := t.TempDir()
 	signer, err := auth.Open(dir)
@@ -124,15 +124,43 @@ func TestAuthenticatedWorkers(t *testing.T) {
 	if err != nil || job.Status != core.Completed {
 		t.Fatalf("completion: %+v %v", job, err)
 	}
+	if _, err = a.Drain(ctx, "b"); err == nil {
+		t.Fatal("worker drained another node")
+	} else {
+		status(err, http.StatusForbidden)
+	}
+	node, err := admin.Drain(ctx, "b")
+	if err != nil || !node.ManualDrain {
+		t.Fatalf("operator drain: %+v %v", node, err)
+	}
+	if _, err = b.Resume(ctx, "b"); err == nil {
+		t.Fatal("worker resumed operator drain")
+	} else {
+		status(err, http.StatusForbidden)
+	}
+	node, err = b.Join(ctx, "b")
+	if err != nil || !node.Draining {
+		t.Fatalf("join cleared manual drain: %+v %v", node, err)
+	}
+	if node, err = admin.Resume(ctx, "b"); err != nil || node.Draining {
+		t.Fatalf("resume: %+v %v", node, err)
+	}
+	if node, err = b.Leave(ctx, "b"); err != nil || !node.Draining || node.ManualDrain {
+		t.Fatalf("self drain: %+v %v", node, err)
+	}
+	if node, err = b.Join(ctx, "b"); err != nil || node.Draining {
+		t.Fatalf("rejoin: %+v %v", node, err)
+	}
+
 }
 
-func TestRemoteTokenRequiresTLS(t *testing.T) {
+func TestTLS(t *testing.T) {
 	if _, err := parallax.Connect("http://example.com:8080", "token"); err == nil {
 		t.Fatal("accepted cleartext remote coordinator")
 	}
 }
 
-func TestRevocationRejectsLiveRequests(t *testing.T) {
+func TestRevocation(t *testing.T) {
 	ctx := context.Background()
 	dir := t.TempDir()
 	s, err := store.Open(dir)
@@ -174,7 +202,7 @@ func TestRevocationRejectsLiveRequests(t *testing.T) {
 	}
 }
 
-func TestReadinessAndMetrics(t *testing.T) {
+func TestMetrics(t *testing.T) {
 	dir := t.TempDir()
 	s, err := store.Open(dir)
 	if err != nil {

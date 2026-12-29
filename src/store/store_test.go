@@ -8,7 +8,7 @@ import (
 	"github.com/Voyrox/Parallax/src/core"
 )
 
-func TestRecoverFencesExpiredOwner(t *testing.T) {
+func TestRecovery(t *testing.T) {
 	s, err := Open(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -56,7 +56,7 @@ func TestRecoverFencesExpiredOwner(t *testing.T) {
 	}
 }
 
-func TestMigrationAbortAndRestart(t *testing.T) {
+func TestAbort(t *testing.T) {
 	dir := t.TempDir()
 	s, err := Open(dir)
 	if err != nil {
@@ -156,7 +156,7 @@ func TestMigrationAbortAndRestart(t *testing.T) {
 	}
 }
 
-func TestRecoveryAfterCommittedHandoff(t *testing.T) {
+func TestRecoveryAfterCommit(t *testing.T) {
 	s, err := Open(t.TempDir())
 	if err != nil {
 		t.Fatal(err)

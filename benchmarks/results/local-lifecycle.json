@@ -1,0 +1,148 @@
+{
+  "environment": {
+    "platform": "Linux",
+    "architecture": "x86_64",
+    "kernel": "6.18.64",
+    "cpu_count": 9,
+    "python": "3.12.16",
+    "runtime_sha256": "087a9100be6f9da75ba10690c82c260ddfec40c7936aa4bb6172125a09595aae",
+    "topology": "two worker processes and one coordinator on one host, loopback TLS"
+  },
+  "parameters": {
+    "jobs": 2,
+    "limit": 12000,
+    "interval_ms": 15,
+    "poll_ms": 25,
+    "repetitions": 1
+  },
+  "summary": {
+    "drain": {
+      "median_elapsed_ms": 4500.097159000234,
+      "min_elapsed_ms": 4500.097159000234,
+      "max_elapsed_ms": 4500.097159000234,
+      "median_jobs_per_second": 0.4444348487009847
+    },
+    "recovery": {
+      "median_elapsed_ms": 34804.21404000026,
+      "min_elapsed_ms": 34804.21404000026,
+      "max_elapsed_ms": 34804.21404000026,
+      "median_jobs_per_second": 0.057464305836684396
+    }
+  },
+  "runs": [
+    {
+      "scenario": "drain",
+      "elapsed_ms": 4500.097159000234,
+      "jobs_per_second": 0.4444348487009847,
+      "completion_ms": [
+        4500.087610999799,
+        4466.26960399999
+      ],
+      "p50_ms": 4466.26960399999,
+      "p95_ms": 4500.087610999799,
+      "p99_ms": 4500.087610999799,
+      "checkpoints": 240,
+      "wasted_committed_steps": 0,
+      "migrations": [
+        {
+          "source": "a",
+          "target": "b",
+          "recovery": false,
+          "sequence": 43,
+          "state_bytes": 12,
+          "prepare_to_dispatch_ms": 42.135,
+          "prepare_to_commit_ms": 43.719,
+          "destination_prepare_ms": 5.241
+        },
+        {
+          "source": "a",
+          "target": "b",
+          "recovery": false,
+          "sequence": 31,
+          "state_bytes": 12,
+          "prepare_to_dispatch_ms": 31.602999999999998,
+          "prepare_to_commit_ms": 33.213,
+          "destination_prepare_ms": 13.953
+        }
+      ],
+      "owners": {
+        "a": 0,
+        "b": 2
+      },
+      "initial_telemetry": {
+        "a": {
+          "cpu_percent": 6.695938529088918,
+          "memory_available": 8381091840,
+          "memory_total": 10451402752,
+          "scope": "host"
+        },
+        "b": {
+          "cpu_percent": 6.526548672566368,
+          "memory_available": 8381091840,
+          "memory_total": 10451402752,
+          "scope": "host"
+        }
+      },
+      "action_after_ms": 945.7798660000662,
+      "repetition": 1
+    },
+    {
+      "scenario": "recovery",
+      "elapsed_ms": 34804.21404000026,
+      "jobs_per_second": 0.057464305836684396,
+      "completion_ms": [
+        34804.20596499971,
+        34801.55348400012
+      ],
+      "p50_ms": 34801.55348400012,
+      "p95_ms": 34804.20596499971,
+      "p99_ms": 34804.20596499971,
+      "checkpoints": 240,
+      "wasted_committed_steps": 0,
+      "migrations": [
+        {
+          "source": "a",
+          "target": "b",
+          "recovery": true,
+          "sequence": 24,
+          "state_bytes": 12,
+          "prepare_to_dispatch_ms": 20.677999999999997,
+          "prepare_to_commit_ms": 21.955,
+          "destination_prepare_ms": 3.3400000000000003,
+          "failure_to_commit_ms": 30475.332000000002
+        },
+        {
+          "source": "a",
+          "target": "b",
+          "recovery": true,
+          "sequence": 25,
+          "state_bytes": 12,
+          "prepare_to_dispatch_ms": 25.743,
+          "prepare_to_commit_ms": 27.429,
+          "destination_prepare_ms": 7.44,
+          "failure_to_commit_ms": 30231.431
+        }
+      ],
+      "owners": {
+        "a": 0,
+        "b": 2
+      },
+      "initial_telemetry": {
+        "a": {
+          "cpu_percent": 5.622932745314224,
+          "memory_available": 8391479296,
+          "memory_total": 10451402752,
+          "scope": "host"
+        },
+        "b": {
+          "cpu_percent": 5.4748603351955305,
+          "memory_available": 8391479296,
+          "memory_total": 10451402752,
+          "scope": "host"
+        }
+      },
+      "action_after_ms": 966.8692650002413,
+      "repetition": 1
+    }
+  ]
+}

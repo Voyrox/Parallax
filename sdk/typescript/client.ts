@@ -24,7 +24,21 @@ export type Migration = {
     created_at: string;
     updated_at: string;
     deadline: string;
+    preparing_at?: string;
+    committed_at?: string;
+    activated_at?: string;
+    resumed_at?: string;
     error?: string;
+};
+
+export type Worker = {
+    id: string;
+    online: boolean;
+    draining: boolean;
+    manual_drain?: boolean;
+    running_jobs?: number;
+    reserved_jobs?: number;
+    last_seen: string;
 };
 
 export type Module = {
@@ -119,6 +133,18 @@ export class Parallax {
 
     migration(id: string) {
         return this.request<Migration>('GET', '/v1/jobs/' + encodeURIComponent(id) + '/migration');
+    }
+
+    node(id: string) {
+        return this.request<Worker>('GET', '/v1/nodes/' + encodeURIComponent(id) + '/status');
+    }
+
+    drain(id: string) {
+        return this.request<Worker>('POST', '/v1/nodes/' + encodeURIComponent(id) + '/drain');
+    }
+
+    resume(id: string) {
+        return this.request<Worker>('POST', '/v1/nodes/' + encodeURIComponent(id) + '/resume');
     }
 
     cancelMigration(id: string) {

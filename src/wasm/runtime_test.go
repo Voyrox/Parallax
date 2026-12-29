@@ -114,7 +114,7 @@ func TestMalformedGuests(t *testing.T) {
 	}
 }
 
-func TestPrepareWithoutStepAndTimeout(t *testing.T) {
+func TestTimeout(t *testing.T) {
 	r := New(context.Background())
 	defer r.Close(context.Background())
 	a := assignment(fixture(map[string][]byte{"step": {0x03, 0x40, 0x0c, 0, 0x0b, 0x41, 0}}, "", 0))
@@ -134,7 +134,7 @@ func TestPrepareWithoutStepAndTimeout(t *testing.T) {
 	}
 }
 
-func TestInputAndStateBounds(t *testing.T) {
+func TestBounds(t *testing.T) {
 	ctx := context.Background()
 	r := New(ctx)
 	defer r.Close(ctx)
@@ -156,7 +156,7 @@ func TestInputAndStateBounds(t *testing.T) {
 	}
 }
 
-func TestConcurrentEviction(t *testing.T) {
+func TestConcurrentCache(t *testing.T) {
 	ctx := context.Background()
 	r, err := NewWithLimits(ctx, 256, 1)
 	if err != nil {
@@ -180,7 +180,7 @@ func TestConcurrentEviction(t *testing.T) {
 	}
 }
 
-func TestSignatureAndMemoryLimits(t *testing.T) {
+func TestLimits(t *testing.T) {
 	ctx := context.Background()
 	r, err := NewWithLimits(ctx, 1, 1)
 	if err != nil {
@@ -217,7 +217,7 @@ func TestSignatureAndMemoryLimits(t *testing.T) {
 	}
 }
 
-func TestRuntimeSlotCancellation(t *testing.T) {
+func TestSlotCancel(t *testing.T) {
 	r := New(context.Background())
 	defer r.Close(context.Background())
 	r.slots <- struct{}{}

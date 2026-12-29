@@ -6,7 +6,7 @@ import (
 	"time"
 )
 
-func TestJWTValidation(t *testing.T) {
+func TestJWT(t *testing.T) {
 	dir := t.TempDir()
 	s, err := Open(dir)
 	if err != nil {
@@ -55,7 +55,7 @@ func TestJWTValidation(t *testing.T) {
 	}
 }
 
-func TestPersistentRevocation(t *testing.T) {
+func TestRevoke(t *testing.T) {
 	dir := t.TempDir()
 	first, err := Open(dir)
 	if err != nil {

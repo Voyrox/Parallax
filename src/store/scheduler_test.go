@@ -10,7 +10,7 @@ import (
 	"github.com/Voyrox/Parallax/src/scheduler"
 )
 
-func TestAutomaticHandoff(t *testing.T) {
+func TestAutoMigration(t *testing.T) {
 	s, err := Open(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -96,7 +96,7 @@ func TestAutomaticHandoff(t *testing.T) {
 	}
 }
 
-func TestScriptCommitRejectsInvalidJSON(t *testing.T) {
+func TestInvalidJSON(t *testing.T) {
 	s, err := Open(t.TempDir())
 	if err != nil {
 		t.Fatal(err)

@@ -40,7 +40,7 @@ func TestOutputBounds(t *testing.T) {
 	}
 }
 
-func TestNativeLimitsAndPreparation(t *testing.T) {
+func TestNativeLimits(t *testing.T) {
 	ctx := context.Background()
 	r, err := NewWithLimits(ctx, 64, 64)
 	if err != nil {
@@ -75,7 +75,7 @@ func TestNativeLimitsAndPreparation(t *testing.T) {
 	}
 }
 
-func TestScriptSlotCancellation(t *testing.T) {
+func TestSlotCancel(t *testing.T) {
 	r := New(context.Background())
 	r.slots <- struct{}{}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Millisecond)

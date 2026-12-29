@@ -1,0 +1,8 @@
+{
+    "go.enableCodeLens": {
+        "runtest": true
+    },
+    "go.testFlags": ["-count=1"],
+    "go.testTimeout": "2m",
+    "go.coverOnSingleTest": false
+}

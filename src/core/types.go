@@ -7,6 +7,8 @@ import (
 	"time"
 )
 
+const HeartbeatTTL = 30 * time.Second
+
 const (
 	MaxModule = 4 << 20
 	MaxInput  = 1 << 20
@@ -43,6 +45,9 @@ type Resources struct {
 }
 
 type Node struct {
+	Draining     bool       `json:"draining"`
+	ManualDrain  bool       `json:"manual_drain,omitempty"`
+	Online       bool       `json:"online"`
 	Resources    *Resources `json:"resources,omitempty"`
 	ResourceAt   *time.Time `json:"resource_at,omitempty"`
 	RunningJobs  int        `json:"running_jobs,omitempty"`
@@ -144,20 +149,24 @@ const (
 )
 
 type Migration struct {
-	ID          string    `json:"id"`
-	JobID       string    `json:"job_id"`
-	RequestID   string    `json:"request_id,omitempty"`
-	Source      string    `json:"source"`
-	Destination string    `json:"destination"`
-	Generation  uint64    `json:"generation"`
-	Sequence    uint64    `json:"sequence"`
-	StateDigest string    `json:"state_digest,omitempty"`
-	Status      string    `json:"status"`
-	Recovery    bool      `json:"recovery"`
-	CreatedAt   time.Time `json:"created_at"`
-	UpdatedAt   time.Time `json:"updated_at"`
-	Deadline    time.Time `json:"deadline"`
-	Error       string    `json:"error,omitempty"`
+	ID          string     `json:"id"`
+	JobID       string     `json:"job_id"`
+	RequestID   string     `json:"request_id,omitempty"`
+	Source      string     `json:"source"`
+	Destination string     `json:"destination"`
+	Generation  uint64     `json:"generation"`
+	Sequence    uint64     `json:"sequence"`
+	StateDigest string     `json:"state_digest,omitempty"`
+	Status      string     `json:"status"`
+	Recovery    bool       `json:"recovery"`
+	CreatedAt   time.Time  `json:"created_at"`
+	UpdatedAt   time.Time  `json:"updated_at"`
+	Deadline    time.Time  `json:"deadline"`
+	PreparingAt *time.Time `json:"preparing_at,omitempty"`
+	CommittedAt *time.Time `json:"committed_at,omitempty"`
+	ActivatedAt *time.Time `json:"activated_at,omitempty"`
+	ResumedAt   *time.Time `json:"resumed_at,omitempty"`
+	Error       string     `json:"error,omitempty"`
 }
 
 type Preparation struct {

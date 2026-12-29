@@ -23,7 +23,7 @@ func testJob(t *testing.T, s *Store) core.Job {
 	return j
 }
 
-func TestCheckpointAtomicityAndGC(t *testing.T) {
+func TestGC(t *testing.T) {
 	dir := t.TempDir()
 	s, err := Open(dir)
 	if err != nil {
@@ -77,7 +77,7 @@ func TestCheckpointAtomicityAndGC(t *testing.T) {
 	}
 }
 
-func TestBlobFailureCannotPublishMetadata(t *testing.T) {
+func TestBlobFailure(t *testing.T) {
 	s, err := Open(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -97,7 +97,7 @@ func TestBlobFailureCannotPublishMetadata(t *testing.T) {
 	}
 }
 
-func TestLegacyImportAndRestart(t *testing.T) {
+func TestLegacy(t *testing.T) {
 	dir := t.TempDir()
 	m := core.Module{Name: "old", Code: []byte("module")}
 	m.Digest = core.Digest(m.Code)

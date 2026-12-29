@@ -17,7 +17,7 @@ import (
 	"github.com/Voyrox/Parallax/src/store"
 )
 
-func TestScriptMigration(t *testing.T) {
+func TestScripts(t *testing.T) {
 	for _, tc := range []struct {
 		language string
 		path     string

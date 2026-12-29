@@ -16,6 +16,7 @@ spec:
         app: parallax-worker
         node: NODE_ID
     spec:
+      terminationGracePeriodSeconds: 45
       automountServiceAccountToken: false
       securityContext:
         runAsNonRoot: true

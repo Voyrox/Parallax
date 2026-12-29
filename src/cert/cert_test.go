@@ -11,7 +11,7 @@ import (
 	"time"
 )
 
-func TestManagedRenewalAndReload(t *testing.T) {
+func TestRenewal(t *testing.T) {
 	m := New(t.TempDir())
 	if err := m.Init([]string{"localhost", "127.0.0.1"}); err != nil {
 		t.Fatal(err)
@@ -80,7 +80,7 @@ func TestManagedRenewalAndReload(t *testing.T) {
 	}
 }
 
-func TestEnsureRenewsNearExpiry(t *testing.T) {
+func TestExpiry(t *testing.T) {
 	m := New(t.TempDir())
 	if err := m.Init([]string{"localhost"}); err != nil {
 		t.Fatal(err)

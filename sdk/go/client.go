@@ -277,3 +277,26 @@ func (c *Client) Prepared(ctx context.Context, id string, req core.PreparedReque
 	_, err := c.request(ctx, "POST", "/v1/migrations/"+url.PathEscape(id)+"/prepared", req, &out)
 	return out, err
 }
+
+func (c *Client) Node(ctx context.Context, node string) (core.Node, error) {
+	var out core.Node
+	_, err := c.request(ctx, "GET", "/v1/nodes/"+url.PathEscape(node)+"/status", nil, &out)
+	return out, err
+}
+func (c *Client) Drain(ctx context.Context, node string) (core.Node, error) {
+	return c.nodeAction(ctx, node, "drain")
+}
+func (c *Client) Resume(ctx context.Context, node string) (core.Node, error) {
+	return c.nodeAction(ctx, node, "resume")
+}
+func (c *Client) Join(ctx context.Context, node string) (core.Node, error) {
+	return c.nodeAction(ctx, node, "join")
+}
+func (c *Client) Leave(ctx context.Context, node string) (core.Node, error) {
+	return c.nodeAction(ctx, node, "leave")
+}
+func (c *Client) nodeAction(ctx context.Context, node, action string) (core.Node, error) {
+	var out core.Node
+	_, err := c.request(ctx, "POST", "/v1/nodes/"+url.PathEscape(node)+"/"+action, nil, &out)
+	return out, err
+}

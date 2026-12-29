@@ -74,12 +74,13 @@ type legacyState struct {
 }
 
 type Store struct {
-	mu     sync.Mutex
-	db     *sql.DB
-	lock   *os.File
-	blobs  blobs
-	nodes  map[string]core.Node
-	policy *scheduler.Policy
+	mu      sync.Mutex
+	db      *sql.DB
+	lock    *os.File
+	blobs   blobs
+	nodes   map[string]core.Node
+	policy  *scheduler.Policy
+	started time.Time
 }
 
 type rowScanner interface{ Scan(...any) error }
@@ -101,7 +102,7 @@ func Open(dir string) (*Store, error) {
 		lock.Close()
 		return nil, fmt.Errorf("data directory already in use: %w", err)
 	}
-	s := &Store{lock: lock, blobs: blobs{dir: filepath.Join(dir, "blobs")}, nodes: map[string]core.Node{}, policy: scheduler.New(scheduler.Default())}
+	s := &Store{lock: lock, blobs: blobs{dir: filepath.Join(dir, "blobs")}, nodes: map[string]core.Node{}, policy: scheduler.New(scheduler.Default()), started: time.Now()}
 	fail := func(err error) (*Store, error) { s.Close(); return nil, err }
 	if err = os.MkdirAll(s.blobs.dir, 0700); err != nil {
 		return fail(err)
@@ -136,7 +137,7 @@ func Open(dir string) (*Store, error) {
 		if err != nil {
 			return fail(err)
 		}
-	} else if version != 1 && version != 2 {
+	} else if version != 1 && version != 2 && version != 3 {
 		return fail(fmt.Errorf("unsupported metadata schema version %d", version))
 	}
 	if version < 2 {
@@ -158,6 +159,41 @@ func Open(dir string) (*Store, error) {
 		if err != nil {
 			return fail(err)
 		}
+	}
+	if version < 3 {
+		tx, err := s.db.Begin()
+		if err != nil {
+			return fail(err)
+		}
+		if _, err = tx.Exec(lifecycleSchema); err == nil {
+			_, err = tx.Exec("PRAGMA user_version=3")
+		}
+		if err == nil {
+			err = tx.Commit()
+		} else {
+			tx.Rollback()
+		}
+		if err != nil {
+			return fail(err)
+		}
+	}
+	rows, err := s.db.Query("SELECT id,manual FROM draining_nodes")
+	if err != nil {
+		return fail(err)
+	}
+	for rows.Next() {
+		var id string
+		var manual bool
+		if err = rows.Scan(&id, &manual); err != nil {
+			rows.Close()
+			return fail(err)
+		}
+		s.nodes[id] = core.Node{ID: id, Draining: true, ManualDrain: manual}
+	}
+	err = rows.Err()
+	rows.Close()
+	if err != nil {
+		return fail(err)
 	}
 	if err = syncDir(dir); err != nil {
 		return fail(err)
@@ -258,11 +294,11 @@ func (s *Store) RegisterResources(id string, languages []string, resources *core
 
 func (s *Store) available(id string) bool {
 	node, ok := s.nodes[id]
-	return ok && time.Since(node.LastSeen) < 30*time.Second
+	return ok && time.Since(node.LastSeen) < core.HeartbeatTTL
 }
 
 func (s *Store) eligible(id, language string) bool {
-	return s.available(id) && core.Supports(s.nodes[id].Languages, language)
+	return s.available(id) && !s.nodes[id].Draining && core.Supports(s.nodes[id].Languages, language)
 }
 
 func cloneNode(node core.Node) core.Node {
@@ -441,7 +477,7 @@ func (s *Store) Assignment(node string) (core.Assignment, error) {
 		if err != nil {
 			return err
 		}
-		_, err = tx.Exec("UPDATE migrations SET status='activated',updated_at=? WHERE job_id=? AND status='committed' AND destination=? AND generation+1=?", time.Now().UnixNano(), j.ID, node, j.Generation)
+		_, err = tx.Exec("UPDATE migrations SET status='activated',updated_at=?,activated_at=? WHERE job_id=? AND status='committed' AND destination=? AND generation+1=?", time.Now().UnixNano(), time.Now().UnixNano(), j.ID, node, j.Generation)
 		return err
 	})
 	return out, err
@@ -461,7 +497,7 @@ func (s *Store) Commit(id string, req core.CommitRequest) (core.Job, error) {
 			return err
 		}
 		previous := j
-		if j.Status != core.Running || j.Owner != req.Node || j.Generation != req.Generation || j.Sequence != req.Sequence {
+		if !s.available(req.Node) || j.Status != core.Running || j.Owner != req.Node || j.Generation != req.Generation || j.Sequence != req.Sequence {
 			return ErrConflict
 		}
 		active, err := currentMigration(tx, j.ID)
