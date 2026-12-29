@@ -236,3 +236,40 @@ func (c *Client) Commit(ctx context.Context, id string, req core.CommitRequest) 
 	_, err := c.request(ctx, "POST", "/v1/jobs/"+url.PathEscape(id)+"/commit", req, &out)
 	return out, err
 }
+
+func (c *Client) RequestMigration(ctx context.Context, id, target, requestID string, recovery bool) (Job, error) {
+	var out Job
+	path := "/migrations"
+	if recovery {
+		path = "/recover"
+	}
+	_, err := c.request(ctx, "POST", "/v1/jobs/"+url.PathEscape(id)+path, core.MigrationRequest{Target: target, RequestID: requestID}, &out)
+	return out, err
+}
+
+func (c *Client) Migration(ctx context.Context, id string) (core.Migration, error) {
+	var out core.Migration
+	_, err := c.request(ctx, "GET", "/v1/jobs/"+url.PathEscape(id)+"/migration", nil, &out)
+	return out, err
+}
+
+func (c *Client) CancelMigration(ctx context.Context, id string) (core.Migration, error) {
+	var out core.Migration
+	_, err := c.request(ctx, "POST", "/v1/jobs/"+url.PathEscape(id)+"/migration/cancel", nil, &out)
+	return out, err
+}
+
+func (c *Client) Preparation(ctx context.Context, node string) (*core.Preparation, error) {
+	var out core.Preparation
+	code, err := c.request(ctx, "GET", "/v1/nodes/"+url.PathEscape(node)+"/preparation", nil, &out)
+	if err != nil || code == http.StatusNoContent {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (c *Client) Prepared(ctx context.Context, id string, req core.PreparedRequest) (core.Migration, error) {
+	var out core.Migration
+	_, err := c.request(ctx, "POST", "/v1/migrations/"+url.PathEscape(id)+"/prepared", req, &out)
+	return out, err
+}

@@ -57,6 +57,35 @@ func (w *Worker) runStep(ctx context.Context, r *wasm.Runtime, scripts *script.R
 	if err := w.Client.RegisterLanguages(ctx, w.ID, languages); err != nil {
 		return err
 	}
+	preparation, err := w.Client.Preparation(ctx, w.ID)
+	if err != nil {
+		return err
+	}
+	if preparation != nil {
+		m := preparation.Migration
+		a := preparation.Assignment
+		req := core.PreparedRequest{Node: w.ID, Generation: m.Generation, Sequence: m.Sequence, StateDigest: m.StateDigest}
+		prepare, cancel := context.WithTimeout(ctx, w.StepTimeout)
+		if core.Language(a.Module.Language) == core.LanguageWasm {
+			err = r.Prepare(prepare, a)
+		} else if scripts != nil && core.Supports(languages, a.Module.Language) {
+			err = scripts.Prepare(prepare, a)
+		} else {
+			err = errors.New("guest language not enabled")
+		}
+		cancel()
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if err != nil {
+			req.Error = err.Error()
+			if len(req.Error) > 4096 {
+				req.Error = req.Error[:4096]
+			}
+		}
+		_, err = w.Client.Prepared(ctx, m.ID, req)
+		return err
+	}
 	a, err := w.Client.Assignment(ctx, w.ID)
 	if err != nil || a == nil {
 		return err

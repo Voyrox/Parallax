@@ -10,6 +10,23 @@ export type Job = {
     error?: string;
 };
 
+export type Migration = {
+    id: string;
+    job_id: string;
+    request_id?: string;
+    source: string;
+    destination: string;
+    generation: number;
+    sequence: number;
+    state_digest: string;
+    status: 'requested' | 'preparing' | 'committed' | 'activated' | 'completed' | 'aborted' | 'recovery_required';
+    recovery: boolean;
+    created_at: string;
+    updated_at: string;
+    deadline: string;
+    error?: string;
+};
+
 export type Module = {
     name: string;
     digest: string;
@@ -92,7 +109,19 @@ export class Parallax {
         return this.request<Job>('GET', '/v1/jobs/' + encodeURIComponent(id));
     }
 
-    migrate(id: string, target: string) {
-        return this.request<Job>('POST', '/v1/jobs/' + encodeURIComponent(id) + '/migrations', {target});
+    migrate(id: string, target: string, requestId?: string) {
+        return this.request<Job>('POST', '/v1/jobs/' + encodeURIComponent(id) + '/migrations', {target, ...(requestId ? {request_id: requestId} : {})});
+    }
+
+    recover(id: string, target: string, requestId?: string) {
+        return this.request<Job>('POST', '/v1/jobs/' + encodeURIComponent(id) + '/recover', {target, ...(requestId ? {request_id: requestId} : {})});
+    }
+
+    migration(id: string) {
+        return this.request<Migration>('GET', '/v1/jobs/' + encodeURIComponent(id) + '/migration');
+    }
+
+    cancelMigration(id: string) {
+        return this.request<Migration>('POST', '/v1/jobs/' + encodeURIComponent(id) + '/migration/cancel');
     }
 }

@@ -41,13 +41,15 @@ function Help() {
             ['inspect JOB_ID', 'Inspect progress and state'],
             ['migrate JOB_ID NODE', 'Request a checkpoint handoff'],
             ['recover JOB_ID NODE', 'Recover an expired worker job'],
+            ['migration JOB_ID', 'Inspect durable migration state'],
+            ['cancel-migration JOB_ID', 'Cancel an uncommitted migration'],
             ['nodes', 'List connected workers'],
             ['coordinator [flags]', 'Start the Go control plane'],
             ['worker [flags]', 'Connect a Go execution worker'],
             ['token [flags]', 'Issue a token on the coordinator host'],
             ['token list / revoke', 'Inspect or revoke credentials locally'],
             ['cert init / renew / status', 'Manage private coordinator TLS certificates'],
-            ['storage gc / verify', 'Prune or verify checkpoint storage offline'],
+            ['storage gc / verify / backup / restore', 'Maintain, back up or restore storage offline'],
         ].map(([command, description]) => <Box key={command} gap={2}><Box width={31}><Text color="cyan">{command}</Text></Box><Text>{description}</Text></Box>)}
         <Box marginTop={1}><Text dimColor>Use --json for machine-readable results. Set PARALLAX_RUNTIME to locate the Go runtime.</Text></Box>
     </Box>;
@@ -60,6 +62,7 @@ function Display({command, data}: {command: string; data: Result}) {
     </Box>;
     if (command === 'whoami' || command === 'login') return <Box flexDirection="column"><StatusMessage variant="success">Connected</StatusMessage><Text>Identity: {String(data.sub)} ({String(data.role)})</Text>{data.jti ? <Text dimColor>Credential: {String(data.jti)}</Text> : null}</Box>;
     if (command === 'deploy') return <Box flexDirection="column"><StatusMessage variant="success">Deployed {String(data.name)}</StatusMessage><Text dimColor>{String(data.language)} · {String(data.digest)}</Text></Box>;
+    if ('job_id' in data) return <Box flexDirection="column"><Badge color="cyan">{String(data.status)}</Badge><Text>{String(data.source)} → {String(data.destination)}</Text><Text>Migration: {String(data.id)}</Text><Text>Checkpoint: {String(data.sequence)} · Generation: {String(data.generation)}</Text>{data.error ? <Text color="red">{String(data.error)}</Text> : null}</Box>;
     if ('id' in data) {
         return <Box flexDirection="column" gap={1}><Box gap={1}><Badge color={data.status === 'failed' ? 'red' : 'cyan'}>{String(data.status)}</Badge><Text bold>{String(data.id)}</Text></Box>
             <Text>Owner: {String(data.owner)}{data.target ? ' → ' + String(data.target) : ''}</Text>
@@ -137,7 +140,7 @@ async function run() {
         return;
     }
     if (command === 'logout') { await clearProfile(); console.log(machine ? '{"status":"logged out"}' : 'Logged out'); return; }
-    if (!['whoami', 'deploy', 'run', 'inspect', 'migrate', 'recover', 'nodes'].includes(command)) throw new Error('Unknown command: ' + command);
+    if (!['whoami', 'deploy', 'run', 'inspect', 'migrate', 'recover', 'migration', 'cancel-migration', 'nodes'].includes(command)) throw new Error('Unknown command: ' + command);
     const action = async () => request(args, await connection());
     if (machine || !process.stdout.isTTY) console.log(JSON.stringify(await action(), null, 2));
     else await render(<Task command={command} action={action}/>).waitUntilExit();

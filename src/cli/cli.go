@@ -24,7 +24,7 @@ import (
 
 func Execute(ctx context.Context, args []string) error {
 	if len(args) == 0 {
-		return errors.New("usage: parallax coordinator|worker|token|cert|storage|whoami|deploy|run|inspect|migrate|recover|nodes")
+		return errors.New("usage: parallax coordinator|worker|token|cert|storage|whoami|deploy|run|inspect|migrate|recover|migration|cancel-migration|nodes")
 	}
 	if args[0] == "coordinator" {
 		return coordinator(ctx, args[1:])
@@ -76,15 +76,24 @@ func Execute(ctx context.Context, args []string) error {
 			return errors.New("usage: parallax inspect JOB_ID")
 		}
 		result, err = client.Job(ctx, args[1])
-	case "migrate", "recover":
-		if len(args) != 3 {
-			return errors.New("usage: parallax " + args[0] + " JOB_ID TARGET_NODE")
+	case "migration", "cancel-migration":
+		if len(args) != 2 {
+			return errors.New("usage: parallax " + args[0] + " JOB_ID")
 		}
-		if args[0] == "migrate" {
-			result, err = client.Migrate(ctx, args[1], args[2])
+		if args[0] == "migration" {
+			result, err = client.Migration(ctx, args[1])
 		} else {
-			result, err = client.Recover(ctx, args[1], args[2])
+			result, err = client.CancelMigration(ctx, args[1])
 		}
+	case "migrate", "recover":
+		if len(args) != 3 && len(args) != 4 {
+			return errors.New("usage: parallax " + args[0] + " JOB_ID TARGET_NODE [REQUEST_ID]")
+		}
+		requestID := ""
+		if len(args) == 4 {
+			requestID = args[3]
+		}
+		result, err = client.RequestMigration(ctx, args[1], args[2], requestID, args[0] == "recover")
 	case "nodes":
 		if len(args) != 1 {
 			return errors.New("usage: parallax nodes")
@@ -368,17 +377,36 @@ func certificate(args []string) error {
 }
 
 func storage(args []string) error {
-	if len(args) == 0 || (args[0] != "gc" && args[0] != "verify") {
-		return errors.New("usage: parallax storage gc|verify --data DIR [--retain N] (coordinator stopped)")
+	if len(args) == 0 || (args[0] != "gc" && args[0] != "verify" && args[0] != "backup" && args[0] != "restore") {
+		return errors.New("usage: parallax storage gc|verify|backup|restore --data DIR [--retain N] [--backup DIR] (coordinator stopped)")
 	}
 	fs := flag.NewFlagSet("storage "+args[0], flag.ContinueOnError)
 	dir := fs.String("data", "data", "coordinator data directory")
 	retain := fs.Int("retain", 10, "number of latest checkpoints to retain per job")
+	backup := fs.String("backup", "", "backup directory")
 	if err := fs.Parse(args[1:]); err != nil {
 		return err
 	}
 	if fs.NArg() != 0 {
 		return errors.New("unexpected argument")
+	}
+	if args[0] == "backup" || args[0] == "restore" {
+		if *backup == "" {
+			return errors.New("--backup is required")
+		}
+		var result any
+		var err error
+		if args[0] == "backup" {
+			result, err = store.Backup(*dir, *backup)
+		} else {
+			result, err = store.Restore(*backup, *dir)
+		}
+		if err != nil {
+			return err
+		}
+		enc := json.NewEncoder(os.Stdout)
+		enc.SetIndent("", "  ")
+		return enc.Encode(result)
 	}
 	s, err := store.Open(*dir)
 	if err != nil {

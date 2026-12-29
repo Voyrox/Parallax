@@ -10,6 +10,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"github.com/Voyrox/Parallax/src/db"
 	"math/big"
 	"net"
 	"os"
@@ -102,6 +103,11 @@ func loadPair(path string) (*tls.Certificate, *x509.Certificate, error) {
 }
 
 func (m *Manager) locked(fn func() error) error {
+	maintenance, err := db.Maintenance(filepath.Dir(m.dir), false)
+	if err != nil {
+		return err
+	}
+	defer maintenance.Close()
 	if err := os.MkdirAll(m.dir, 0700); err != nil {
 		return err
 	}

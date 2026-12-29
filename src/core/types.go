@@ -69,7 +69,8 @@ type SubmitRequest struct {
 }
 
 type MigrationRequest struct {
-	Target string `json:"target"`
+	Target    string `json:"target"`
+	RequestID string `json:"request_id,omitempty"`
 }
 
 type CommitRequest struct {
@@ -118,4 +119,44 @@ func ModuleDigest(language string, code []byte) string {
 	h.Write([]byte{0})
 	h.Write(code)
 	return hex.EncodeToString(h.Sum(nil))
+}
+
+const (
+	MigrationRequested        = "requested"
+	MigrationPreparing        = "preparing"
+	MigrationCommitted        = "committed"
+	MigrationActivated        = "activated"
+	MigrationCompleted        = "completed"
+	MigrationAborted          = "aborted"
+	MigrationRecoveryRequired = "recovery_required"
+)
+
+type Migration struct {
+	ID          string    `json:"id"`
+	JobID       string    `json:"job_id"`
+	RequestID   string    `json:"request_id,omitempty"`
+	Source      string    `json:"source"`
+	Destination string    `json:"destination"`
+	Generation  uint64    `json:"generation"`
+	Sequence    uint64    `json:"sequence"`
+	StateDigest string    `json:"state_digest,omitempty"`
+	Status      string    `json:"status"`
+	Recovery    bool      `json:"recovery"`
+	CreatedAt   time.Time `json:"created_at"`
+	UpdatedAt   time.Time `json:"updated_at"`
+	Deadline    time.Time `json:"deadline"`
+	Error       string    `json:"error,omitempty"`
+}
+
+type Preparation struct {
+	Migration  Migration  `json:"migration"`
+	Assignment Assignment `json:"assignment"`
+}
+
+type PreparedRequest struct {
+	Node        string `json:"node"`
+	Generation  uint64 `json:"generation"`
+	Sequence    uint64 `json:"sequence"`
+	StateDigest string `json:"state_digest,omitempty"`
+	Error       string `json:"error,omitempty"`
 }

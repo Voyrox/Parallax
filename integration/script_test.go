@@ -97,8 +97,22 @@ func TestScriptMigration(t *testing.T) {
 				t.Fatal(err)
 			}
 			moved, stale := step(a, "a")
-			if moved.Owner != "b" || moved.Sequence != 2 || moved.Generation != 2 {
+			if moved.Owner != "a" || moved.Sequence != 2 || moved.Generation != 1 {
 				t.Fatalf("handoff: %+v", moved)
+			}
+			prep, err := client.Preparation(ctx, "b")
+			if err != nil || prep == nil {
+				t.Fatalf("preparation: %v %v", prep, err)
+			}
+			if err = b.Prepare(ctx, prep.Assignment); err != nil {
+				t.Fatal(err)
+			}
+			if _, err = client.Prepared(ctx, prep.Migration.ID, core.PreparedRequest{Node: "b", Generation: prep.Migration.Generation, Sequence: prep.Migration.Sequence, StateDigest: prep.Migration.StateDigest}); err != nil {
+				t.Fatal(err)
+			}
+			moved, err = client.Job(ctx, j.ID)
+			if err != nil || moved.Owner != "b" || moved.Generation != 2 {
+				t.Fatalf("transfer: %+v %v", moved, err)
 			}
 			if _, err = client.Commit(ctx, j.ID, stale); err == nil {
 				t.Fatal("stale commit accepted")

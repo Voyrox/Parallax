@@ -61,6 +61,10 @@ func New(s *store.Store, signers ...*auth.Signer) http.Handler {
 	mux.HandleFunc("POST /v1/jobs", a.submit)
 	mux.HandleFunc("GET /v1/jobs/{id}", a.job)
 	mux.HandleFunc("POST /v1/jobs/{id}/migrations", a.migrate)
+	mux.HandleFunc("GET /v1/jobs/{id}/migration", a.migration)
+	mux.HandleFunc("POST /v1/jobs/{id}/migration/cancel", a.cancelMigration)
+	mux.HandleFunc("GET /v1/nodes/{node}/preparation", a.preparation)
+	mux.HandleFunc("POST /v1/migrations/{id}/prepared", a.prepared)
 	mux.HandleFunc("POST /v1/jobs/{id}/recover", a.recover)
 	mux.HandleFunc("GET /v1/nodes", a.nodes)
 	mux.HandleFunc("PUT /v1/nodes/{node}", a.register)
@@ -187,7 +191,7 @@ func (s *Server) migrate(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &req) {
 		return
 	}
-	j, err := s.store.Migrate(r.PathValue("id"), req.Target)
+	j, err := s.store.RequestMigration(r.PathValue("id"), req.Target, req.RequestID, false)
 	if err != nil {
 		failure(w, err)
 		return
@@ -203,7 +207,7 @@ func (s *Server) recover(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &req) {
 		return
 	}
-	j, err := s.store.Recover(r.PathValue("id"), req.Target)
+	j, err := s.store.RequestMigration(r.PathValue("id"), req.Target, req.RequestID, true)
 	if err != nil {
 		failure(w, err)
 		return
@@ -263,4 +267,64 @@ func (s *Server) commit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	write(w, http.StatusOK, j)
+}
+
+func (s *Server) migration(w http.ResponseWriter, r *http.Request) {
+	if !permitted(w, r, auth.Operator, "") {
+		return
+	}
+	out, err := s.store.Migration(r.PathValue("id"))
+	if err != nil {
+		failure(w, err)
+		return
+	}
+	write(w, http.StatusOK, out)
+}
+
+func (s *Server) cancelMigration(w http.ResponseWriter, r *http.Request) {
+	if !permitted(w, r, auth.Operator, "") {
+		return
+	}
+	out, err := s.store.CancelMigration(r.PathValue("id"))
+	if err != nil {
+		failure(w, err)
+		return
+	}
+	write(w, http.StatusOK, out)
+}
+
+func (s *Server) preparation(w http.ResponseWriter, r *http.Request) {
+	node := r.PathValue("node")
+	if !permitted(w, r, auth.Worker, node) {
+		return
+	}
+	out, err := s.store.Preparation(node)
+	if errors.Is(err, store.ErrNotFound) {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	if err != nil {
+		failure(w, err)
+		return
+	}
+	write(w, http.StatusOK, out)
+}
+
+func (s *Server) prepared(w http.ResponseWriter, r *http.Request) {
+	var req core.PreparedRequest
+	if !decode(w, r, &req) {
+		return
+	}
+	if req.Node == "" || !permitted(w, r, auth.Worker, req.Node) {
+		if req.Node == "" {
+			failure(w, store.ErrInvalid)
+		}
+		return
+	}
+	out, err := s.store.Prepared(r.PathValue("id"), req)
+	if err != nil {
+		failure(w, err)
+		return
+	}
+	write(w, http.StatusOK, out)
 }

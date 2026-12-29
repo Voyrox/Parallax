@@ -160,32 +160,51 @@ func receive(ctx context.Context, m api.Module, sizeName, name string, limit uin
 	return data, nil
 }
 
-func (r *Runtime) Step(ctx context.Context, a core.Assignment) (core.CommitRequest, error) {
+func (r *Runtime) restore(ctx context.Context, a core.Assignment) (api.Module, error) {
 	j := a.Job
-	out := core.CommitRequest{Node: j.Owner, Generation: j.Generation, Sequence: j.Sequence}
+	if a.Module.Digest != j.Module && j.Module != "" {
+		return nil, errors.New("module assignment mismatch")
+	}
 	if core.Digest(j.Input) != j.InputDigest || j.Sequence > 0 && core.Digest(j.State) != j.StateDigest {
-		return out, errors.New("invalid job state")
+		return nil, errors.New("invalid job state")
 	}
 	c, err := r.compile(ctx, a.Module)
 	if err != nil {
-		return out, err
+		return nil, err
 	}
 	m, err := r.runtime.InstantiateModule(ctx, c, wazero.NewModuleConfig().WithName("").WithStartFunctions())
+	if err != nil {
+		return nil, err
+	}
+	if err = validate(m); err == nil {
+		err = send(ctx, m, "init", j.Input)
+	}
+	if err == nil && j.Sequence > 0 {
+		err = send(ctx, m, "restore", j.State)
+	}
+	if err != nil {
+		m.Close(context.Background())
+		return nil, err
+	}
+	return m, nil
+}
+
+func (r *Runtime) Prepare(ctx context.Context, a core.Assignment) error {
+	m, err := r.restore(ctx, a)
+	if err != nil {
+		return err
+	}
+	return m.Close(context.Background())
+}
+
+func (r *Runtime) Step(ctx context.Context, a core.Assignment) (core.CommitRequest, error) {
+	j := a.Job
+	out := core.CommitRequest{Node: j.Owner, Generation: j.Generation, Sequence: j.Sequence}
+	m, err := r.restore(ctx, a)
 	if err != nil {
 		return out, err
 	}
 	defer m.Close(context.Background())
-	if err = validate(m); err != nil {
-		return out, err
-	}
-	if err = send(ctx, m, "init", j.Input); err != nil {
-		return out, err
-	}
-	if j.Sequence > 0 {
-		if err = send(ctx, m, "restore", j.State); err != nil {
-			return out, err
-		}
-	}
 	status, err := call(ctx, m, "step")
 	if err != nil {
 		return out, err

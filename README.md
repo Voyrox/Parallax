@@ -375,7 +375,12 @@ sequenceDiagram
     A->>C: Commit checkpoint N, generation 1
     C->>C: Record migration request
     A->>C: Commit checkpoint N+1, generation 1
-    C->>C: Persist state and change owner to B
+    C->>C: Persist checkpoint and pause A
+    B->>C: Request preparation
+    C-->>B: Module, input, checkpoint N+1, generation 1
+    B->>B: Validate and restore without stepping
+    B->>C: Acknowledge matching checkpoint
+    C->>C: Atomically transfer ownership to B
     B->>C: Request assignment
     C-->>B: Module, input, checkpoint N+1, generation 2
     B->>B: Restore and execute next step
@@ -386,7 +391,15 @@ sequenceDiagram
 
 The coordinator accepts a checkpoint only when the worker identity, ownership generation, and expected checkpoint sequence match the active job. This prevents an obsolete owner from overwriting later committed progress.
 
-A destination's last heartbeat and supported runtimes determine its eligibility. Work after the last committed checkpoint may be repeated on recovery. External effects are not guaranteed exactly once.
+A destination must be eligible and acknowledge the exact checkpoint before ownership transfers. Wasm preparation instantiates the module and restores its state; native preparation validates the JSON state and loads the guest entrypoint without stepping. These checks rely on trusted workers, and activation creates a fresh runtime instance. A failed or timed-out preparation resumes the source at its committed checkpoint. After ownership transfers, recovery requires the new owner's heartbeat to expire; it never rolls ownership back. Work after the last committed checkpoint may be repeated on recovery.
+
+```sh
+parallax migrate JOB_ID sydney request-1
+parallax migration JOB_ID
+parallax cancel-migration JOB_ID
+```
+
+Migration records survive coordinator restart. The optional request ID makes retries idempotent per job; the request endpoint returns the current job, and the status endpoint returns the latest migration record. Statuses are `requested`, `preparing`, `committed`, `activated`, `completed`, `aborted` and `recovery_required`. The source has up to 30 seconds to checkpoint and the destination a further 30 seconds to prepare. Expiry is processed as requests arrive. Cancellation is allowed only before commit. External effects are not guaranteed exactly once.
 
 ## CLI reference
 
@@ -401,12 +414,16 @@ A destination's last heartbeat and supported runtimes determine its eligibility.
 | `cert init / renew / status` | Manage private TLS certificates |
 | `storage gc --data data --retain N` | Prune checkpoint history while stopped |
 | `storage verify --data data` | Verify SQLite and referenced blob integrity offline |
+| `storage backup --data data --backup backup-dir` | Create an offline checksummed snapshot |
+| `storage restore --data restored --backup backup-dir` | Restore into a new directory and invalidate old JWTs |
 | `coordinator --data data` | Start the control plane |
 | `worker --id NODE` | Register and execute assigned jobs |
 | `deploy NAME FILE` | Upload a Wasm or script module (`.wasm`, `.js`, `.mjs`, `.ts`, `.mts`, `.py`) |
 | `run MODULE INPUT_FILE [NODE]` | Submit a job |
 | `inspect JOB_ID` | View status, ownership, checkpoints and result |
-| `migrate JOB_ID TARGET_NODE` | Request a safe-point migration |
+| `migrate JOB_ID TARGET_NODE [REQUEST_ID]` | Request a safe-point migration |
+| `migration JOB_ID` | Inspect the latest durable migration record |
+| `cancel-migration JOB_ID` | Abort before ownership transfer |
 | `recover JOB_ID TARGET_NODE` | Transfer a job after its worker heartbeat expires |
 | `nodes` | List registered worker nodes |
 
@@ -458,6 +475,10 @@ All public client operations are also available over HTTP using `Authorization: 
 | GET | `/v1/jobs/{id}` |
 | POST | `/v1/jobs/{id}/migrations` |
 | POST | `/v1/jobs/{id}/recover` |
+| GET | `/v1/jobs/{id}/migration` |
+| POST | `/v1/jobs/{id}/migration/cancel` |
+| GET | `/v1/nodes/{node}/preparation` (worker) |
+| POST | `/v1/migrations/{id}/prepared` (destination worker) |
 | GET | `/v1/nodes` |
 | GET | `/healthz` |
 | GET | `/readyz` |
@@ -489,7 +510,7 @@ The coordinator uses [modernc.org/sqlite](https://pkg.go.dev/modernc.org/sqlite)
 
 ```text
 data/
-  metadata.sqlite        job, module, alias and checkpoint metadata
+  metadata.sqlite        job, module, alias, checkpoint and migration metadata
   blobs/                 immutable module, input, state and result files
   credentials.sqlite     issued and revoked JWT identifiers
   auth.key               private JWT signing key
@@ -508,7 +529,22 @@ parallax storage gc --data data --retain 10
 parallax storage verify --data data
 ```
 
-GC keeps the latest recoverable checkpoint for every job and all referenced module/input/result blobs. It removes older checkpoint records and unreachable files after committing metadata changes. The verify command runs SQLite integrity_check and validates all referenced module, input, checkpoint and result blobs. Back up the whole data directory with the coordinator and certificate/token writers stopped. The SQLite files, blob directory, signing key and credential database belong to the same deployment. Restoring an old credential database can restore old revocation state, so revoke/reissue credentials when recovering from an obsolete backup.
+GC keeps the latest recoverable checkpoint for every job and all referenced module/input/result blobs. It removes older checkpoint records and unreachable files after committing metadata changes. The verify command runs SQLite integrity_check and validates all referenced module, input, checkpoint and result blobs. 
+
+### Backup and disaster recovery
+
+Stop the coordinator and credential/certificate writers before backing up. The command takes an exclusive maintenance lock, verifies live state, snapshots both SQLite databases and includes referenced immutable blobs and managed TLS material. It publishes a private directory with a SHA-256 manifest only after staging and syncing all files.
+
+```sh
+parallax storage backup --data data --backup ./parallax-backup
+parallax storage restore --backup ./parallax-backup --data ./restored
+parallax storage verify --data ./restored
+parallax token --data ./restored --role operator --subject admin
+```
+
+Restore refuses existing destination directories and verifies checksums and referenced state before publication. All old JWTs are invalidated by signing-key replacement and revocation of restored credentials; issue new worker and operator tokens. Managed CA material is preserved. Store snapshots off-host and encrypted at rest; they contain private keys and job data. The manifest detects accidental corruption, not deliberate modification. External TLS certificates and configuration require a separate backup. Keep the original coordinator offline when bringing a restored deployment online to avoid split brain. Recovery starts from the snapshot, so progress after backup can be lost.
+
+For upgrades from metadata schema v1, unfinished legacy migration targets are cleared so they can be requested again under the new protocol.
 
 Readiness checks verify metadata access and blob-directory presence. Operator-authenticated Prometheus metrics expose job counts by status, retained checkpoint count, and active worker count.
 
@@ -591,7 +627,7 @@ All five workloads completed with the expected sum after a handoff between two l
 
 ### Remaining work
 
-- Prepare/commit/activate migration protocol and stronger destination readiness validation.
+- Broader failure injection across migration transitions, worker draining and crash/disk-full boundaries.
 - Automatic capacity-aware scheduling and fault-injection testing.
 - Independently hosted validation runs, automatic JWT renewal, signing-key and CA rotation, and publicly trusted certificate provisioning.
 - Native interpreter sandboxing and dependency packaging.

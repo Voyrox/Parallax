@@ -7,44 +7,19 @@ This roadmap starts from the current cooperative-migration runtime. It contains 
 - [ ] Separate storage interfaces for interchangeable durable backends; the current implementation uses SQLite metadata and local immutable blobs.
 - [ ] Add explicit guest ABI and per-guest state-schema versions to the existing versioned checkpoint envelope.
 - [ ] Add configurable online retention, quotas and deletion policies for retired jobs and modules; current offline GC preserves live references.
-- [ ] Exercise crash/disk-full fault injection at each fsync and commit boundary and implement a tested coordinated backup/restore procedure.
+- [ ] Exercise crash/disk-full fault injection at each fsync and commit boundary.
 
-**Acceptance:** a failed write cannot publish partial metadata, incompatible guest state versions fail safely, and an operator can restore a documented backup.
+**Acceptance:** a failed write cannot publish partial metadata, incompatible guest state versions fail safely, and interrupted physical writes are tested.
 
-## 2. Migration protocol hardening
+## 2. Worker lifecycle and migration resilience
 
-Extend the current safe-point handoff into an explicit prepare/commit/activate protocol. A recent heartbeat by itself must not be treated as proof that the destination can restore a guest.
+The durable prepare/commit/activate protocol is implemented. Remaining work focuses on operational failures.
 
-### Proposed additions
-
-```mermaid
-stateDiagram-v2
-    [*] --> Requested
-    Requested --> Quiescing
-    Quiescing --> Checkpointed
-    Checkpointed --> Preparing
-    Preparing --> Prepared
-    Prepared --> Committed
-    Committed --> Activated
-    Activated --> Completed
-    Requested --> Aborted
-    Quiescing --> Aborted
-    Checkpointed --> Aborted
-    Preparing --> Aborted
-    Prepared --> Aborted
-    Committed --> RecoveryRequired
-    Activated --> RecoveryRequired
-```
-
-- [ ] Add durable migration records with unique IDs, source, destination, expected generation, checkpoint sequence, state, timestamps and error details.
-- [ ] Introduce a quiesce operation that stops source execution at a safe point and holds ownership while the destination prepares.
-- [ ] Implement explicit destination preparation: verify module/input/checkpoint digests, instantiate and restore the appropriate guest runtime, and acknowledge readiness without executing steps.
-- [ ] Commit ownership transfer transactionally only after the prepared acknowledgement; route activation to the new owner using its generation.
-- [ ] Add idempotent request IDs, retries, pre-commit cancellation, timeout handling and post-commit recovery. A lost response must be resolved from durable state, not guessed.
-- [ ] Expose migration status and cancellation through the HTTP API, SDK and CLI. Keep existing endpoint compatibility where practical.
 - [ ] Improve worker draining and graceful shutdown so a healthy source can relinquish its jobs safely during maintenance.
+- [ ] Add configurable preparation deadlines, runtime compatibility fingerprints and retry backoff.
+- [ ] Expand migration fault injection to transport partitions and abrupt process termination.
 
-**Acceptance:** an incompatible or unavailable target cannot take ownership. A pre-commit failure allows a verified source to resume; a post-commit failure requires fenced recovery rather than reverting ownership.
+**Acceptance:** maintenance can drain a worker safely, and failures recover with fenced ownership.
 
 ## 3. Guest ABI and execution resilience
 
@@ -136,10 +111,10 @@ The existing integration benchmark measures a Wasm step. Measure interpreter sta
 ## 9. Deployment and release
 
 - [ ] Package coordinator/worker binaries with documented systemd and versioned registry releases.
-- [ ] Validate Docker Compose and Kubernetes deployments on independent hosts; add production public certificate provisioning, automatic credential rotation, and backup/restore for persistent volumes.
+- [ ] Validate Docker Compose and Kubernetes deployments on independent hosts; add production public certificate provisioning, automatic credential rotation, and a persistent-volume recovery drill.
 - [ ] Add a Kubernetes operator or controller for distinct worker identities, safe draining, scaling and recovery.
 - [ ] Add scoped edge client credentials and rate limits for the Cloudflare Worker gateway; validate against a deployed edge instance.
-- [ ] Add an upgrade/backup/restore procedure and release workflow with reproducible build artifacts.
+- [ ] Exercise the documented backup and restore on a separate host; add versioned upgrade tests and a reproducible release workflow.
 - [ ] Publish a release-gate checklist covering guest compatibility, fault recovery, security limitations, migration correctness and benchmark reproducibility.
 
 ## Deferred research
@@ -150,7 +125,7 @@ Preserve cooperative safe-point semantics and fenced commits until the broader c
 
 ## Implementation order
 
-1. Storage fault injection, backup/restore and durable migration protocol.
+1. Storage fault injection and worker draining.
 2. ABI resilience and fault injection.
 3. Telemetry and resource-aware automatic scheduling.
 4. Token lifecycle, guest isolation and operational hardening before publicly exposed deployment.

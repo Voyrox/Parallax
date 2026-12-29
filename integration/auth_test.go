@@ -85,8 +85,26 @@ func TestAuthenticatedWorkers(t *testing.T) {
 		t.Fatal(err)
 	}
 	job, err = a.Commit(ctx, job.ID, core.CommitRequest{Node: "a", Generation: 1, Sequence: 0, State: []byte("x")})
-	if err != nil || job.Owner != "b" || job.Generation != 2 {
+	if err != nil || job.Owner != "a" || job.Generation != 1 {
 		t.Fatalf("handoff: %+v %v", job, err)
+	}
+	_, err = a.Preparation(ctx, "b")
+	status(err, http.StatusForbidden)
+	prep, err := b.Preparation(ctx, "b")
+	if err != nil || prep == nil {
+		t.Fatalf("preparation: %v %v", prep, err)
+	}
+	ack := core.PreparedRequest{Node: "b", Generation: prep.Migration.Generation, Sequence: prep.Migration.Sequence, StateDigest: prep.Migration.StateDigest}
+	_, err = a.Prepared(ctx, prep.Migration.ID, ack)
+	status(err, http.StatusForbidden)
+	if _, err = b.Prepared(ctx, prep.Migration.ID, ack); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = b.Commit(ctx, job.ID, core.CommitRequest{Node: "b", Generation: 2, Sequence: 1, Done: true}); err == nil {
+		t.Fatal("unactivated commit accepted")
+	}
+	if assignment, err := b.Assignment(ctx, "b"); err != nil || assignment == nil {
+		t.Fatalf("activation: %v %v", assignment, err)
 	}
 	_, err = a.Commit(ctx, job.ID, core.CommitRequest{Node: "a", Generation: 1, Sequence: 1})
 	status(err, http.StatusConflict)

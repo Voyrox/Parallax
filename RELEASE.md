@@ -6,8 +6,8 @@ A release requires evidence, not a status badge. The following gates track the r
 
 | Gate | Current evidence | Required before a stable release |
 | --- | --- | --- |
-| Durable metadata and blobs | SQLite transactions, fsync, corrupt-blob checks, failed-write injection, legacy import, restart, offline GC verified | Crash/disk-full boundary tests; backup/restore drill |
-| Ownership and recovery | Fenced checkpoints, duplicate rejection, expired-owner recovery, local handoff tests | Prepare/commit/activate, destination readiness and failure matrix |
+| Durable metadata and blobs | SQLite transactions, fsync, corrupt-blob checks, failed-write injection, legacy import, restart, offline GC, checksummed offline backup/restore | Crash/disk-full boundary tests; independent-host recovery drill |
+| Ownership and recovery | Fenced checkpoints, durable prepare/commit/activate, destination preparation, timeout/cancel and local handoff tests | Network partitions, abrupt process termination and full failure matrix |
 | Authentication | JWT identity, persistent credential revocation, private TLS renewal and external reload verified | Signing-key/CA rotation, operator scopes, quotas, security review |
 | Workload boundary | Explicitly trusted native guests; Wasm bounded execution | Define stable isolation/resource policy, validate guest limits and reject unsupported inputs |
 | Deployment | Docker Compose and Kubernetes integration CI configured | Successful real deployment smoke tests, independent-host report, upgrade procedure |

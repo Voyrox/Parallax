@@ -27,14 +27,25 @@ type Claims struct {
 }
 
 type Signer struct {
-	key []byte
-	db  *sql.DB
+	key         []byte
+	db          *sql.DB
+	maintenance *os.File
 }
 
 func Open(dir string) (*Signer, error) {
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return nil, err
 	}
+	maintenance, err := db.Maintenance(dir, false)
+	if err != nil {
+		return nil, err
+	}
+	success := false
+	defer func() {
+		if !success {
+			maintenance.Close()
+		}
+	}()
 	path := filepath.Join(dir, "auth.key")
 	key, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
@@ -95,7 +106,8 @@ func Open(dir string) (*Signer, error) {
 			return nil, err
 		}
 	}
-	return &Signer{key: key, db: database}, nil
+	success = true
+	return &Signer{key: key, db: database, maintenance: maintenance}, nil
 }
 
 func validSubject(s string) bool {
@@ -156,7 +168,7 @@ type Credential struct {
 	RevokedAt *time.Time `json:"revoked_at,omitempty"`
 }
 
-func (s *Signer) Close() error { return s.db.Close() }
+func (s *Signer) Close() error { return errors.Join(s.db.Close(), s.maintenance.Close()) }
 
 func (s *Signer) Revoke(id string) error {
 	decoded, err := hex.DecodeString(id)

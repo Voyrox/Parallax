@@ -83,8 +83,31 @@ func TestMigration(t *testing.T) {
 		t.Fatal(err)
 	}
 	moved, stale := step(t, ctx, a, c, "a")
-	if moved.Owner != "b" || moved.Generation != 2 || moved.Sequence != 2 || binary.LittleEndian.Uint32(moved.State) != 200 {
+	if moved.Owner != "a" || moved.Generation != 1 || moved.Sequence != 2 || binary.LittleEndian.Uint32(moved.State) != 200 {
 		t.Fatalf("bad handoff: %+v", moved)
+	}
+	for _, node := range []string{"a", "b"} {
+		if assignment, err := c.Assignment(ctx, node); err != nil || assignment != nil {
+			t.Fatalf("assignment during preparation: %v %v", assignment, err)
+		}
+	}
+	prep, err := c.Preparation(ctx, "b")
+	if err != nil || prep == nil {
+		t.Fatalf("preparation: %v %v", prep, err)
+	}
+	if err = b.Prepare(ctx, prep.Assignment); err != nil {
+		t.Fatal(err)
+	}
+	ack := core.PreparedRequest{Node: "b", Generation: prep.Migration.Generation, Sequence: prep.Migration.Sequence, StateDigest: prep.Migration.StateDigest}
+	if _, err = c.Prepared(ctx, prep.Migration.ID, ack); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = c.Prepared(ctx, prep.Migration.ID, ack); err != nil {
+		t.Fatal(err)
+	}
+	moved, err = c.Job(ctx, j.ID)
+	if err != nil || moved.Owner != "b" || moved.Generation != 2 {
+		t.Fatalf("transfer: %+v %v", moved, err)
 	}
 	if _, err = c.Commit(ctx, j.ID, stale); err == nil {
 		t.Fatal("stale commit accepted")

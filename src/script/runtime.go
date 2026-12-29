@@ -21,15 +21,22 @@ const jsRunner = `import { readFileSync } from "node:fs";
 console.log = console.error.bind(console);
 const { step } = await import(process.argv[2]);
 const {state,input} = JSON.parse(readFileSync(0,"utf8"));
-const result = await step(state,input);
-process.stdout.write(JSON.stringify(result));
+if (typeof step !== "function") throw new Error("missing step function");
+if (process.argv[3] === "prepare") {
+    process.stdout.write(JSON.stringify({ready:true}));
+} else {
+    const result = await step(state,input);
+    process.stdout.write(JSON.stringify(result));
+}
 `
 
 const pyRunner = `import contextlib,json,runpy,sys
 request = json.load(sys.stdin)
 with contextlib.redirect_stdout(sys.stderr):
     module = runpy.run_path(sys.argv[1])
-    result = module["step"](request["state"], request["input"])
+    step = module["step"]
+    if not callable(step): raise TypeError("missing step function")
+    result = {"ready": True} if len(sys.argv) > 2 and sys.argv[2] == "prepare" else step(request["state"], request["input"])
 json.dump(result,sys.stdout,allow_nan=False,separators=(",",":"))
 `
 
@@ -90,6 +97,15 @@ func (r *Runtime) Languages() []string {
 }
 
 func (r *Runtime) Step(ctx context.Context, a core.Assignment) (core.CommitRequest, error) {
+	return r.execute(ctx, a, false)
+}
+
+func (r *Runtime) Prepare(ctx context.Context, a core.Assignment) error {
+	_, err := r.execute(ctx, a, true)
+	return err
+}
+
+func (r *Runtime) execute(ctx context.Context, a core.Assignment, prepare bool) (core.CommitRequest, error) {
 	j := a.Job
 	out := core.CommitRequest{Node: j.Owner, Generation: j.Generation, Sequence: j.Sequence}
 	language := core.Language(a.Module.Language)
@@ -142,6 +158,9 @@ func (r *Runtime) Step(ctx context.Context, a core.Assignment) (core.CommitReque
 		return out, err
 	}
 	args = append(args, wrapper, guest)
+	if prepare {
+		args = append(args, "prepare")
+	}
 	cmd := exec.CommandContext(ctx, bin, args...)
 	cmd.Dir = dir
 	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + dir, "TMPDIR=" + dir, "LANG=C.UTF-8"}
@@ -167,6 +186,15 @@ func (r *Runtime) Step(ctx context.Context, a core.Assignment) (core.CommitReque
 			return out, ctx.Err()
 		}
 		return out, fmt.Errorf("guest execution failed: %w: %s", err, stderr.buffer.String())
+	}
+	if prepare {
+		var result struct {
+			Ready bool `json:"ready"`
+		}
+		if err = json.Unmarshal(stdout.buffer.Bytes(), &result); err != nil || !result.Ready {
+			return out, errors.New("guest preparation failed")
+		}
+		return out, nil
 	}
 	var result response
 	if err = json.Unmarshal(stdout.buffer.Bytes(), &result); err != nil {

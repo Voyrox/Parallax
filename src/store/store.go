@@ -134,8 +134,28 @@ func Open(dir string) (*Store, error) {
 		if err != nil {
 			return fail(err)
 		}
-	} else if version != 1 {
+	} else if version != 1 && version != 2 {
 		return fail(fmt.Errorf("unsupported metadata schema version %d", version))
+	}
+	if version < 2 {
+		tx, err := s.db.Begin()
+		if err != nil {
+			return fail(err)
+		}
+		if _, err = tx.Exec(migrationSchema); err == nil {
+			_, err = tx.Exec("UPDATE jobs SET target='' WHERE target!=''")
+		}
+		if err == nil {
+			_, err = tx.Exec("PRAGMA user_version=2")
+		}
+		if err == nil {
+			err = tx.Commit()
+		} else {
+			tx.Rollback()
+		}
+		if err != nil {
+			return fail(err)
+		}
 	}
 	if err = syncDir(dir); err != nil {
 		return fail(err)
@@ -371,6 +391,9 @@ func (s *Store) Submit(req core.SubmitRequest) (core.Job, error) {
 }
 
 func (s *Store) Job(id string) (core.Job, error) {
+	if err := s.expire(); err != nil {
+		return core.Job{}, err
+	}
 	var out core.Job
 	err := s.transaction(func(tx *sql.Tx) error {
 		j, err := scanJob(tx.QueryRow("SELECT "+jobColumns+" FROM jobs WHERE id=?", id))
@@ -384,78 +407,32 @@ func (s *Store) Job(id string) (core.Job, error) {
 }
 
 func (s *Store) Assignment(node string) (core.Assignment, error) {
+	if err := s.expire(); err != nil {
+		return core.Assignment{}, err
+	}
 	var out core.Assignment
 	err := s.transaction(func(tx *sql.Tx) error {
 		if !s.available(node) {
 			return ErrConflict
 		}
-		j, err := scanJob(tx.QueryRow("SELECT "+jobColumns+" FROM jobs WHERE owner=? AND status='running' ORDER BY sequence,id LIMIT 1", node))
+		j, err := scanJob(tx.QueryRow("SELECT "+jobColumns+" FROM jobs WHERE owner=? AND status='running' AND NOT EXISTS(SELECT 1 FROM migrations m WHERE m.job_id=jobs.id AND m.status='preparing') ORDER BY sequence,id LIMIT 1", node))
 		if err != nil {
 			return err
 		}
-		var m core.Module
-		var blob string
-		if err = tx.QueryRow("SELECT name,digest,language,blob FROM modules WHERE digest=?", j.Module).Scan(&m.Name, &m.Digest, &m.Language, &blob); err != nil {
-			return err
-		}
-		if !s.eligible(node, m.Language) {
-			return ErrConflict
-		}
-		m.Code, err = s.blobs.get(blob, core.MaxModule)
+		out, err = s.assignment(tx, j, node)
 		if err != nil {
 			return err
 		}
-		if core.ModuleDigest(m.Language, m.Code) != j.Module {
-			return errors.New("corrupt module")
-		}
-		out.Job, err = s.hydrate(tx, j)
-		out.Module = m
+		_, err = tx.Exec("UPDATE migrations SET status='activated',updated_at=? WHERE job_id=? AND status='committed' AND destination=? AND generation+1=?", time.Now().UnixNano(), j.ID, node, j.Generation)
 		return err
 	})
 	return out, err
 }
 
-func (s *Store) transfer(id, target string, recovering bool) (core.Job, error) {
-	var out core.Job
-	err := s.transaction(func(tx *sql.Tx) error {
-		j, err := scanJob(tx.QueryRow("SELECT "+jobColumns+" FROM jobs WHERE id=?", id))
-		if err != nil {
-			return err
-		}
-		previous := j
-		var language string
-		if err = tx.QueryRow("SELECT language FROM modules WHERE digest=?", j.Module).Scan(&language); err != nil {
-			return err
-		}
-		if j.Status != core.Running || j.Owner == target || !s.eligible(target, language) {
-			return ErrConflict
-		}
-		if recovering {
-			if s.available(j.Owner) {
-				return ErrConflict
-			}
-			j.Owner = target
-			j.Generation++
-			j.Target = ""
-		} else {
-			if j.Target != "" && j.Target != target {
-				return ErrConflict
-			}
-			j.Target = target
-		}
-		out, err = s.hydrate(tx, j)
-		if err != nil {
-			return err
-		}
-		return s.updateJob(tx, j, previous)
-	})
-	return out, err
-}
-
-func (s *Store) Migrate(id, target string) (core.Job, error) { return s.transfer(id, target, false) }
-func (s *Store) Recover(id, target string) (core.Job, error) { return s.transfer(id, target, true) }
-
 func (s *Store) Commit(id string, req core.CommitRequest) (core.Job, error) {
+	if err := s.expire(); err != nil {
+		return core.Job{}, err
+	}
 	if len(req.State) > core.MaxState || len(req.Result) > core.MaxResult || len(req.Error) > 4096 || req.Done && req.Error != "" {
 		return core.Job{}, ErrInvalid
 	}
@@ -467,6 +444,16 @@ func (s *Store) Commit(id string, req core.CommitRequest) (core.Job, error) {
 		}
 		previous := j
 		if j.Status != core.Running || j.Owner != req.Node || j.Generation != req.Generation || j.Sequence != req.Sequence {
+			return ErrConflict
+		}
+		active, err := currentMigration(tx, j.ID)
+		if err != nil && !errors.Is(err, ErrNotFound) {
+			return err
+		}
+		if active.Status == core.MigrationPreparing {
+			return ErrConflict
+		}
+		if active.Status == core.MigrationCommitted {
 			return ErrConflict
 		}
 		if _, err = s.hydrate(tx, j); err != nil {
@@ -493,15 +480,30 @@ func (s *Store) Commit(id string, req core.CommitRequest) (core.Job, error) {
 				}
 			}
 		}
-		if j.Status == core.Running && j.Target != "" {
-			var language string
-			if err = tx.QueryRow("SELECT language FROM modules WHERE digest=?", j.Module).Scan(&language); err != nil {
+		now := time.Now()
+		if active.Status == core.MigrationRequested {
+			if !now.Before(active.Deadline) {
+				active.Status = core.MigrationAborted
+				active.Error = "migration timeout"
+				j.Target = ""
+			} else if j.Status == core.Running {
+				active.Status = core.MigrationPreparing
+				active.Sequence = j.Sequence
+				active.StateDigest = j.StateDigest
+				active.Deadline = now.Add(migrationTimeout)
+			} else {
+				active.Status = core.MigrationAborted
+				active.Error = "source finished before handoff"
+				j.Target = ""
+			}
+			if err = saveMigration(tx, active, now); err != nil {
 				return err
 			}
-			if s.eligible(j.Target, language) {
-				j.Owner = j.Target
-				j.Generation++
-				j.Target = ""
+		}
+		if active.Status == core.MigrationActivated {
+			active.Status = core.MigrationCompleted
+			if err = saveMigration(tx, active, now); err != nil {
+				return err
 			}
 		}
 		if j.Status != core.Running {
