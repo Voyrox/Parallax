@@ -1,56 +1,73 @@
 <div align="center">
 
-# PARALLAX
+# Parallax
 
-**Move the workload. Keep the progress.**
+**Checkpoint. Migrate. Resume.**
 
-A self-hosted, distributed runtime for checkpointable computation.
+A distributed execution runtime for workloads that don't have to stay on one machine.
 
 [![Go](https://img.shields.io/badge/Go-1.24+-00ADD8?style=flat-square&logo=go&logoColor=white)](https://go.dev/)
+[![TypeScript](https://img.shields.io/badge/CLI-TypeScript-3178C6?style=flat-square&logo=typescript&logoColor=white)](cli/)
 [![WebAssembly](https://img.shields.io/badge/WebAssembly-wazero-654FF0?style=flat-square&logo=webassembly&logoColor=white)](https://wazero.io/)
 [![Platform](https://img.shields.io/badge/Platform-Linux-222222?style=flat-square&logo=linux&logoColor=white)](https://www.kernel.org/)
-[![Status](https://img.shields.io/badge/Status-Experimental-FF9E44?style=flat-square)](#current-status)
+[![Status](https://img.shields.io/badge/Status-Experimental-FF9E44?style=flat-square)](#project-status)
 
-[Quick start](#quick-start) · [JavaScript / TypeScript / Python](#script-guests) · [Go SDK](#use-parallax-from-go) · [Architecture](#how-it-works) · [Roadmap](plan.md)
+[Quick start](#quick-start) · [Write a guest](#write-a-guest) · [Go SDK](#go-sdk) · [Architecture](#architecture) · [Roadmap](plan.md)
 
 </div>
 
 ---
 
-Parallax runs checkpoint-aware WebAssembly, JavaScript, TypeScript and Python functions across a pool of worker nodes. Instead of binding a computation to one machine, it persists completed steps and allows an operator to move the remaining work to another node.
+Parallax is a self-hosted execution runtime written in Go for checkpoint-aware workloads. Deploy a function, submit a job, and move its remaining computation to another compatible worker without discarding previously committed progress.
 
-Parallax is a standalone runtime with a Go control plane and worker binary, an Ink-based TypeScript CLI, and an optional Go SDK for existing applications.
+~~~typescript
+type State = { cursor: number; sum: number };
+type Input = { limit: number };
 
-```go
-client := parallax.NewClient("http://127.0.0.1:8080", parallax.WithToken(os.Getenv("PARALLAX_TOKEN")))
+export function step(state: State | null, input: Input) {
+    const next: State = state ?? { cursor: 0, sum: 0 };
+    const end = Math.min(next.cursor + 100, input.limit);
 
-job, err := client.Submit(ctx, parallax.SubmitRequest{
-    Module: "batch",
-    Input:  binary.LittleEndian.AppendUint32(nil, 10000),
-    Node:   "node-a",
-})
-if err != nil {
-    return err
+    while (next.cursor < end) {
+        next.cursor++;
+        next.sum += next.cursor;
+    }
+
+    return { state: next, done: next.cursor === input.limit, result: next.sum };
 }
+~~~
 
-_, err = client.Migrate(ctx, job.ID, "node-b")
-if err != nil {
-    return err
-}
-```
+~~~sh
+parallax deploy batch batch.ts
+parallax run batch input.json sydney
+parallax migrate JOB_ID los-angeles
+~~~
 
-The caller submits a job and can request a handoff without implementing its own checkpoint transport or ownership protocol. Migration takes effect at the next accepted checkpoint; it is not an instantaneous or transparent process snapshot.
+Parallax persists logical state between bounded steps and coordinates ownership transfer. A destination worker resumes from the last accepted checkpoint rather than starting the job over.
 
 > [!IMPORTANT]
-> Parallax is an experimental runtime for trusted Linux infrastructure. It supports cooperative safe-point migration today. JWT authentication and TLS transport are supported. Automatic migration, individual token revocation and production-grade guest isolation are not implemented. Native script execution is opt-in and is **not sandboxed**.
+> Parallax currently implements cooperative safe-point migration, not transparent process migration. It is experimental and intended for trusted infrastructure. Native script execution is opt-in and is not sandboxed.
+
+## Why Parallax?
+
+Long-running computations are often coupled to the worker that started them. Moving work during maintenance, changes in capacity, or worker failure can mean losing progress and recomputing everything.
+
+Parallax explores an alternative: make the workload's state portable, keep ownership authoritative, and transfer execution at a well-defined boundary.
+
+| Component | Responsibility |
+| --- | --- |
+| Coordinator | Job placement, persistent checkpoints, generation fencing and ownership |
+| Worker | Execute steps in a compatible guest runtime and submit progress |
+| CLI | Authenticate, deploy, submit, inspect, migrate and recover |
+| Go SDK | Integrate the runtime into an existing service |
 
 ## Quick start
 
-### 1. Install the runtime and CLI
+### Install
 
-Requires Go 1.24+, Node.js 24+ and Linux. Python 3 is needed only for Python guests.
+Go 1.24+, Node.js 24+ and Linux are required for the runtime and CLI. Python 3 is required only for Python guests.
 
-```sh
+~~~sh
 git clone https://github.com/Voyrox/Parallax.git
 cd Parallax
 
@@ -63,111 +80,103 @@ npm ci
 npm run build
 npm link
 cd ..
-```
+~~~
 
-The `parallax` command uses Ink and `@inkjs/ui` for its terminal interface. The underlying Go binary is `parallax-runtime`; set `PARALLAX_RUNTIME` if it is installed elsewhere. The CLI is currently installed from source, not a published npm package.
+The TypeScript CLI uses Ink and @inkjs/ui. The Go binary can be located separately with `PARALLAX_RUNTIME`. Install from source; the npm package is not published.
 
-### 2. Start the coordinator and authenticate
+### Start a coordinator
 
-In a coordinator terminal:
-
-```sh
+~~~sh
 parallax coordinator --data data
-```
+~~~
 
-In a second terminal on the coordinator host:
+In another terminal on the coordinator host, create an operator token and log in:
 
-```sh
+~~~sh
 parallax token --data data --role operator --subject local
 parallax login http://127.0.0.1:8080
 parallax whoami
-```
+~~~
 
-Paste the generated operator token into the masked login prompt. The CLI stores credentials in a private local file and binds them to the coordinator's URL. The coordinator holds its randomly generated signing key in `data/auth.key`; never distribute this key.
+Paste the generated token into the masked prompt. Login credentials are stored locally for the selected coordinator.
 
-Start two workers in separate terminals on the same host. Each gets a dedicated worker token:
+### Connect two workers
 
-```sh
-PARALLAX_TOKEN="$(parallax token --data data --role worker --subject node-a)" parallax worker --id node-a
-```
+Run the following in two separate terminals on the same host, in the repository directory:
 
-```sh
-PARALLAX_TOKEN="$(parallax token --data data --role worker --subject node-b)" parallax worker --id node-b
-```
+~~~sh
+PARALLAX_TOKEN="$(parallax token --data data --role worker --subject node-a)" \
+  parallax worker --id node-a --allow-native-guest
+~~~
 
-Back in the operator terminal:
+~~~sh
+PARALLAX_TOKEN="$(parallax token --data data --role worker --subject node-b)" \
+  parallax worker --id node-b --allow-native-guest
+~~~
 
-```sh
+In the operator terminal:
+
+~~~sh
 parallax nodes
-```
+~~~
 
-### 3. Deploy and run a WebAssembly function
+### Deploy and migrate
 
-The included [batch guest](examples/batch/batch.wat) calculates the sum of the integers from 1 to N, yielding every 100 items and serialising its cursor and accumulator.
+~~~sh
+printf '{"limit":10000}' > input.json
+parallax deploy batch examples/typescript/batch.ts
+parallax run batch input.json node-a
+~~~
 
-```sh
-python3 -c 'import struct; open("input.bin","wb").write(struct.pack("<I",10000))'
+Copy the returned job ID. While the job is still running:
 
-parallax deploy batch examples/batch/batch.wasm
-parallax run batch input.bin node-a
-```
-
-The second command displays the job ID. Add `--json` to any client command for machine-readable output.
-
-### 4. Migrate the job
-
-While it is running, request a transfer to the second worker and inspect its state:
-
-```sh
+~~~sh
 parallax migrate JOB_ID node-b
 parallax inspect JOB_ID
-```
+~~~
 
-Replace JOB_ID with the id from the submission response. Once a checkpoint has been accepted, the owner changes to node-b and the generation increases. The migration request itself is asynchronous; poll the job until the owner changes.
+A successful handoff advances the ownership generation from 1 to 2. Inspect repeatedly until the owner changes to node-b. The example returns 50,005,000 when complete.
 
-The example finishes with a result of **50,005,000**. The JSON API serialises binary state and results as base64; the Go SDK returns decoded bytes.
+Use `--json` with client commands for machine-readable output. The HTTP API represents byte fields such as result and state in base64.
 
-## Script guests
+## Write a guest
 
-Write a function that processes a bounded batch and returns its next checkpoint. Parallax starts it with `state = null` (Python: `None`) on the first step, then restores the previously committed JSON state on subsequent steps, even on a different machine.
+A script guest takes immutable JSON input and its last committed checkpoint. On the first step, state is null (None in Python). Return a JSON-compatible state, a boolean done, and a result when done.
 
-### JavaScript
+| Language | Guest format | Execution |
+| --- | --- | --- |
+| WebAssembly | .wasm | wazero |
+| JavaScript | .js / .mjs | Node.js |
+| TypeScript | .ts / .mts | Node.js 24+, erasable type syntax |
+| Python | .py | Python 3 |
 
-```js
+<details>
+<summary>JavaScript</summary>
+
+~~~js
 export function step(state, input) {
     const next = state ?? { cursor: 0, sum: 0 };
     const end = Math.min(next.cursor + 100, input.limit);
+
     while (next.cursor < end) {
         next.cursor++;
         next.sum += next.cursor;
     }
+
     return { state: next, done: next.cursor === input.limit, result: next.sum };
 }
-```
+~~~
 
-### TypeScript
+</details>
 
-```ts
-type State = { cursor: number; sum: number };
-type Input = { limit: number };
+<details>
+<summary>Python</summary>
 
-export function step(state: State | null, input: Input) {
-    const next: State = state ?? { cursor: 0, sum: 0 };
-    const end = Math.min(next.cursor + 100, input.limit);
-    while (next.cursor < end) {
-        next.cursor++;
-        next.sum += next.cursor;
-    }
-    return { state: next, done: next.cursor === input.limit, result: next.sum };
-}
-```
-
-### Python
-
-```python
+~~~python
 def step(state, input):
     next_state = state if state is not None else {"cursor": 0, "sum": 0}
     end = min(next_state["cursor"] + 100, input["limit"])
+
     while next_state["cursor"] < end:
         next_state["cursor"] += 1
         next_state["sum"] += next_state["cursor"]
@@ -177,75 +186,36 @@ def step(state, input):
         "done": next_state["cursor"] == input["limit"],
         "result": next_state["sum"],
     }
-```
+~~~
 
-Start the authenticated coordinator as above. If you already have workers running, stop them first, then enable native guests on both workers:
+</details>
 
-```sh
-PARALLAX_TOKEN="$(parallax token --data data --role worker --subject node-a)" parallax worker --id node-a --allow-native-guest
-PARALLAX_TOKEN="$(parallax token --data data --role worker --subject node-b)" parallax worker --id node-b --allow-native-guest
-```
-
-Run the worker commands in separate terminals. Workers advertise the runtimes they have installed. JavaScript requires Node.js, TypeScript requires Node.js 24+ (erasable type syntax; no type checking), and Python requires Python 3. Install Node.js 24+ to run both JS and TS.
-
-```sh
+~~~sh
 parallax deploy batch-js examples/javascript/batch.js
-parallax deploy batch-ts examples/typescript/batch.ts
 parallax deploy batch-py examples/python/batch.py
+parallax run batch-js input.json node-a
+parallax run batch-py input.json node-b
+~~~
 
-printf '{"limit":10000}' > input.json
-parallax run batch-ts input.json node-a
-parallax migrate JOB_ID node-b
-parallax inspect JOB_ID
-```
+The worker advertises installed runtimes and the coordinator chooses compatible nodes. Native guests use fresh interpreter processes, and must be single-file workloads with serialisable state. Dependency bundling, native stack transfer and arbitrary external side-effect recovery are not implemented.
 
-Use the returned job ID and substitute `batch-js` or `batch-py` to run the other examples. All three return the JSON number `50005000` for this input (the HTTP API encodes the result bytes as base64).
+WebAssembly guests have an explicit binary checkpoint ABI. See [batch.wat](examples/batch/batch.wat) and [the ABI reference below](#write-a-webassembly-guest).
 
-| Field | Contract |
-| --- | --- |
-| `input` | Immutable JSON input |
-| `state` | JSON checkpoint, initially null |
-| `done` | Boolean indicating completion |
-| `result` | Final JSON value, required when done |
+~~~sh
+python3 -c 'import struct; open("input.bin","wb").write(struct.pack("<I",10000))'
+parallax deploy batch-wasm examples/batch/batch.wasm
+parallax run batch-wasm input.bin node-a
+~~~
 
-The Go SDK also exposes `DeployLanguage(ctx, name, language, code)` for script source; submit JSON bytes using the existing `Submit` method.
+## Go SDK
 
-> [!WARNING]
-> Native scripts run in fresh interpreter processes with the worker's OS privileges, not inside a security sandbox. Only run trusted single-file workloads and enable native execution on trusted infrastructure. Dependency packaging and isolation are not implemented. Globals, processes, sockets and interpreter stacks do not migrate.
+The SDK is optional. Your application can submit jobs without operating a runtime inside its own process.
 
-## Use Parallax from Go
-
-You do not need to run your entire application inside Parallax. Import the [Go SDK](sdk/go/) and submit suitable computation from an existing API server, CLI or backend.
-
-The SDK offers `Connect(url, token)`, `DeployFile`, `SubmitJSON`, `Migrate` and `Wait` to handle script workloads without manually constructing HTTP requests. For example:
-
-```go
-client, err := parallax.Connect("https://runtime.example.com", os.Getenv("PARALLAX_TOKEN"))
-if err != nil {
-    return err
-}
-if _, err := client.DeployFile(ctx, "batch", "examples/typescript/batch.ts"); err != nil {
-    return err
-}
-job, err := client.SubmitJSON(ctx, "batch", map[string]int{"limit": 10000}, "node-a")
-if err != nil {
-    return err
-}
-_, err = client.Migrate(ctx, job.ID, "node-b")
-if err != nil {
-    return err
-}
-job, err = client.Wait(ctx, job.ID, 250*time.Millisecond)
-```
-
-The following is a complete Wasm example. Save it as `/tmp/parallax-example.go` and run it from the repository root after starting the coordinator and both workers.
-
-```go
+~~~go
 package main
 
 import (
     "context"
-    "encoding/binary"
     "fmt"
     "log"
     "os"
@@ -255,130 +225,79 @@ import (
 )
 
 func main() {
-    ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+    ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
     defer cancel()
 
-    client := parallax.NewClient("http://127.0.0.1:8080", parallax.WithToken(os.Getenv("PARALLAX_TOKEN")))
-
-    module, err := os.ReadFile("examples/batch/batch.wasm")
+    client, err := parallax.Connect(
+        "http://127.0.0.1:8080",
+        os.Getenv("PARALLAX_TOKEN"),
+    )
     if err != nil {
         log.Fatal(err)
     }
 
-    if _, err := client.Deploy(ctx, "batch", module); err != nil {
+    if _, err := client.DeployFile(ctx, "batch", "examples/typescript/batch.ts"); err != nil {
         log.Fatal(err)
     }
 
-    input := binary.LittleEndian.AppendUint32(nil, 10000)
-
-    job, err := client.Submit(ctx, parallax.SubmitRequest{
-        Module: "batch",
-        Input:  input,
-        Node:   "node-a",
-    })
+    job, err := client.SubmitJSON(ctx, "batch", map[string]int{"limit": 10000}, "node-a")
     if err != nil {
         log.Fatal(err)
     }
 
-    ticker := time.NewTicker(200 * time.Millisecond)
-    defer ticker.Stop()
-
-    requested := false
-    for {
-        job, err = client.Job(ctx, job.ID)
-        if err != nil {
-            log.Fatal(err)
-        }
-
-        switch job.Status {
-        case "completed":
-            if len(job.Result) != 8 {
-                log.Fatal("invalid batch result")
-            }
-            fmt.Println("owner:", job.Owner)
-            fmt.Println("generation:", job.Generation)
-            fmt.Println("result:", binary.LittleEndian.Uint64(job.Result))
-            return
-        case "failed":
-            log.Fatal(job.Error)
-        }
-
-        if !requested && job.Sequence > 0 {
-            if _, err := client.Migrate(ctx, job.ID, "node-b"); err != nil {
-                log.Fatal(err)
-            }
-            requested = true
-        }
-
-        select {
-        case <-ctx.Done():
-            log.Fatal(ctx.Err())
-        case <-ticker.C:
-        }
+    if _, err := client.Migrate(ctx, job.ID, "node-b"); err != nil {
+        log.Fatal(err)
     }
+
+    job, err = client.Wait(ctx, job.ID, 250*time.Millisecond)
+    if err != nil {
+        log.Fatal(err)
+    }
+
+    fmt.Printf("owner=%s generation=%d result=%s\n", job.Owner, job.Generation, job.Result)
 }
-```
+~~~
 
-```sh
-PARALLAX_TOKEN="$(parallax token --data data --role operator --subject sdk)" go run /tmp/parallax-example.go
-```
+Save the example as `/tmp/parallax-example.go` and run from the repository root with the two workers running:
 
-Expected output with the default worker timing and a successful handoff:
+~~~sh
+PARALLAX_TOKEN="$(parallax token --data data --role operator --subject sdk)" \
+  go run /tmp/parallax-example.go
+~~~
 
-```text
-owner: node-b
-generation: 2
-result: 50005000
-```
+The migration request is asynchronous; `Wait` polls for job completion.
 
-## How it works
+## Architecture
 
-```mermaid
+~~~mermaid
 flowchart LR
-    App["Application / CLI"] -->|"Submit job"| C["Coordinator"]
-    C <--> S[("Durable checkpoints")]
-    C <-->|"Assign / commit"| A["Node A · guest runtime"]
-    C <-->|"Restore / commit"| B["Node B · guest runtime"]
-    A -. "Ownership handoff via coordinator" .-> B
-```
+    Client["CLI / Go SDK / HTTP"] --> Coordinator["Coordinator"]
+    Coordinator <--> Store[("Checkpoint store")]
+    Coordinator <-->|"Assign / commit"| A["Worker A"]
+    Coordinator <-->|"Restore / commit"| B["Worker B"]
+    A -. "Ownership transfers through coordinator" .-> B
+~~~
 
-A compatible guest executes one bounded step at a time. At the end of each step it exports a portable state blob. The coordinator accepts the state only if the worker still owns the current job generation and expected checkpoint sequence.
-
-```mermaid
+~~~mermaid
 sequenceDiagram
-    participant A as Node A
+    participant A as Worker A
     participant C as Coordinator
-    participant B as Node B
+    participant B as Worker B
     A->>C: Commit checkpoint N, generation 1
-    C->>C: Request migration to B
+    C->>C: Record migration request
     A->>C: Commit checkpoint N+1, generation 1
-    C->>C: Persist checkpoint and transfer owner (generation 2)
+    C->>C: Persist state and change owner to B
     B->>C: Request assignment
-    C-->>B: Module, input, checkpoint N+1
-    B->>B: Restore state and execute next step
+    C-->>B: Module, input, checkpoint N+1, generation 2
+    B->>B: Restore and execute next step
     B->>C: Commit checkpoint N+2, generation 2
-```
+    A->>C: Delayed stale commit
+    C-->>A: Reject
+~~~
 
-Any subsequent attempt to commit with the old generation is rejected. The destination restores a fresh Wasm instance or script interpreter from the last durable state. That allows the computation to continue without replaying already committed steps.
+The coordinator accepts a checkpoint only when the worker identity, ownership generation, and expected checkpoint sequence match the active job. This prevents an obsolete owner from overwriting later committed progress.
 
-## Capabilities
-
-| Capability | Current status |
-| --- | --- |
-| Sandbox-compatible WebAssembly execution | Implemented |
-| JavaScript, TypeScript and Python execution (trusted native scripts) | Implemented |
-| Language-aware worker placement and migration | Implemented |
-| HTTP API, CLI and Go SDK | Implemented |
-| Worker registration and initial placement | Implemented |
-| Checkpoint save, restore and persistence | Implemented |
-| Manual cooperative migration | Implemented |
-| Generation fencing and stale commit rejection | Implemented |
-| Explicit recovery after worker expiry | Implemented |
-| SQLite and durable migration records | Planned |
-| Autonomous capacity-aware migration | Planned |
-| JWT role and worker identity authentication | Implemented |
-| TLS transport | Implemented |
-| Cross-host validation, token revocation and automated certificate management | Planned |
+A destination's last heartbeat and supported runtimes determine its eligibility. Work after the last committed checkpoint may be repeated on recovery. External effects are not guaranteed exactly once.
 
 ## CLI reference
 
@@ -468,57 +387,55 @@ wat2wasm examples/batch/batch.wat -o examples/batch/batch.wasm
 
 Guest input must be immutable, and all required mutable state must be serialisable. Host imports, native sockets, external subprocesses and arbitrary third-party effects are not supported by the current ABI.
 
-## Current status
+## Project status
 
-The MVP was validated with one coordinator and two separate local worker processes. A running batch of 20,000 integers moved between nodes and completed with the correct result.
+### Verified migration results
 
-| Observation | Value |
-| --- | ---: |
-| Source checkpoint observed before request | 3 |
-| Destination checkpoint observed after handoff | 6 |
-| Final ownership generation | 2 |
-| Completed checkpoints | 200 |
-| Expected result | 200,010,000 |
-| Actual result | 200,010,000 |
+| Workload | Checkpoints | Final generation | Result |
+| --- | ---: | ---: | ---: |
+| WebAssembly | 200 | 2 | 200,010,000 |
+| JavaScript | 20 | 2 | 2,001,000 |
+| TypeScript | 20 | 2 | 2,001,000 |
+| Python | 20 | 2 | 2,001,000 |
+| TypeScript with JWT authentication | 50 | 2 | 12,502,500 |
 
-Native JavaScript, TypeScript and Python guests were also verified with the CLI, one coordinator and two local workers. Each moved from node-a to node-b, finished at generation 2 with 20 checkpoints, and returned 2,001,000 (the sum of 1 to 2,000).
+All five workloads completed with the expected sum after a handoff between two local worker processes. The authenticated CLI and masked login were additionally tested against a TLS-enabled coordinator. These are correctness demonstrations, not performance benchmarks or separate physical-host validation.
 
-The authenticated Ink CLI flow was also tested with two individually authenticated local workers: a TypeScript job finished on node-b at generation 2 with 50 checkpoints and the correct result of 12,502,500. Masked interactive login was verified against a TLS-enabled coordinator.
+### Development milestones
 
-These are correctness demonstrations, not throughput claims or proof of migration between separate physical hosts.
+- [Runtime and durable checkpoint ownership](https://github.com/Voyrox/Parallax/commit/78353da2ddf8f4007160f7b0f77ed0a6a8efcbbc)
+- [JavaScript, TypeScript and Python guest adapters](https://github.com/Voyrox/Parallax/commit/9ded642887339c59c5de4928889d171d20f0f900)
+- [Ink CLI, JWT authentication and SDK](https://github.com/Voyrox/Parallax/commit/adf1cf9b144af1c2cbcc5fa7a19aebf0f6518735)
 
-### Development
+### Remaining work
 
-```sh
+- Transactional SQLite metadata and independent durable checkpoint blobs.
+- Prepare/commit/activate migration protocol and stronger destination readiness validation.
+- Automatic capacity-aware scheduling and fault-injection testing.
+- Cross-host validation, credential revocation and certificate management.
+- Native interpreter sandboxing and dependency packaging.
+
+The current single coordinator is authoritative and persists state using atomically replaced JSON. The runtime does not yet support arbitrary process snapshots, automatic relocation, or untrusted native guests. See [plan.md](plan.md) for the full roadmap.
+
+## Development
+
+~~~sh
 go test ./...
 go test -race ./...
 go vet ./...
 npm ci --prefix cli
 npm test --prefix cli
 go test ./integration -bench=. -run='^$'
-```
+~~~
 
-The existing tests cover JavaScript, TypeScript and Python checkpoint handoffs, language-aware placement, native interpreter timeout and output limits, real Wasm execution, checkpoint handoff, stale generation rejection, duplicate checkpoint fencing, coordinator restart, expired-owner recovery and corrupt state rejection. Authentication tests cover expired, tampered and wrong-key tokens, worker impersonation and authenticated checkpoint ownership transfers. Build, vet and race tests passed locally.
-
-### Limitations
-
-- Script guests require explicit native execution opt-in; native execution has no security sandbox or package isolation.
-- One authoritative coordinator persists its full state in atomically replaced JSON. SQLite and independent checkpoint storage are planned.
-- Migration is cooperative, not transparent instruction-level suspension. Each step currently restores a fresh instance.
-- A recent heartbeat is the basis of destination availability; the durable prepare/commit/activate protocol is planned.
-- Work between committed checkpoints may be repeated after failure; arbitrary external effects are not exactly-once.
-- The default coordinator listen address is loopback. Non-loopback binds require TLS and authentication. The current implementation is experimental and should only be used on trusted, restricted infrastructure.
-
-See [plan.md](plan.md) for remaining implementation milestones.
+| Path | Purpose |
+| --- | --- |
+| src/ | Coordinator API, storage, worker, authentication and guest runtimes |
+| sdk/go/ | Go client |
+| cli/ | TypeScript terminal interface |
+| examples/ | Runnable guest workloads |
+| integration/ | Runtime, recovery, migration and authorization tests |
 
 ## License
 
 See [LICENSE](LICENSE).
-
----
-
-<div align="center">
-
-**Parallax** · [Source](src/) · [Go SDK](sdk/go/) · [Development plan](plan.md)
-
-</div>
