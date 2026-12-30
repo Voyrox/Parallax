@@ -40,6 +40,3 @@ jobs:
           name: python-sdk
           path: dist
       - uses: pypa/gh-action-pypi-publish@release/v1
-        with:
-          # Attestations would record this private repository in a public log.
-          attestations: false
