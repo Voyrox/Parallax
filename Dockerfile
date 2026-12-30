@@ -9,7 +9,8 @@ RUN CGO_ENABLED=0 go build -mod=readonly -trimpath modernc.org/sqlite github.com
 COPY main.go ./
 COPY src ./src
 COPY sdk/go ./sdk/go
-RUN CGO_ENABLED=0 go build -mod=readonly -trimpath -ldflags="-s -w" -o /parallax-runtime .
+ARG VERSION=dev
+RUN CGO_ENABLED=0 go build -mod=readonly -trimpath -ldflags="-s -w -X github.com/Voyrox/Parallax/src/cli.version=$VERSION" -o /parallax-runtime .
 
 FROM node:24-bookworm-slim
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl openssl python3 && rm -rf /var/lib/apt/lists/* \

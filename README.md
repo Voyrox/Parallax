@@ -162,7 +162,11 @@ Pass a server-side operator token and an HTTPS coordinator origin. [SDK source](
 <details>
 <summary><strong>Python SDK</strong> -submit, migrate, and wait from Python 3.10+</summary>
 
-Install from a checkout with `pip install ./sdk/python`. The client has no dependencies.
+```sh
+pip install parallax-runtime
+```
+
+The client has no dependencies.
 
 ```python
 import os

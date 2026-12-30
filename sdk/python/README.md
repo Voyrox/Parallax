@@ -2,11 +2,11 @@
 
 Typed Python client for the Parallax coordinator. Requires Python 3.10+ and has no dependencies.
 
-From a checkout of the repository:
-
 ```sh
-pip install ./sdk/python
+pip install parallax-runtime
 ```
+
+To install from a checkout of the repository instead, run `pip install ./sdk/python`.
 
 ```python
 import os
