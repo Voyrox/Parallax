@@ -110,3 +110,25 @@ func TestReservations(t *testing.T) {
 		}
 	}
 }
+
+func TestHeartbeatTTL(t *testing.T) {
+	now := time.Now()
+	workers := []Worker{{Node: core.Node{ID: "node-a", LastSeen: now.Add(-5 * time.Second)}}}
+	config := Default()
+	if got := New(config).Place(workers, core.LanguageWasm, now); got != "node-a" {
+		t.Errorf("default TTL placed on %q", got)
+	}
+	config.HeartbeatTTL, config.Freshness = 3*time.Second, time.Second
+	if err := config.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	if got := New(config).Place(workers, core.LanguageWasm, now); got != "" {
+		t.Errorf("placed on expired worker %q", got)
+	}
+	for _, ttl := range []time.Duration{0, time.Millisecond, core.HeartbeatTTL + 1} {
+		config.HeartbeatTTL = ttl
+		if config.Validate() == nil {
+			t.Errorf("accepted TTL %s", ttl)
+		}
+	}
+}

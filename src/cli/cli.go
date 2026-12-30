@@ -18,6 +18,7 @@ import (
 	"github.com/Voyrox/Parallax/src/api"
 	"github.com/Voyrox/Parallax/src/auth"
 	certmgr "github.com/Voyrox/Parallax/src/cert"
+	"github.com/Voyrox/Parallax/src/demo"
 	"github.com/Voyrox/Parallax/src/scheduler"
 	"github.com/Voyrox/Parallax/src/store"
 	"github.com/Voyrox/Parallax/src/worker"
@@ -28,7 +29,7 @@ var version = "dev"
 
 func Execute(ctx context.Context, args []string) error {
 	if len(args) == 0 {
-		return errors.New("usage: parallax version|coordinator|worker|token|cert|storage|whoami|deploy|run|inspect|migrate|recover|migration|cancel-migration|nodes|node|drain|resume")
+		return errors.New("usage: parallax version|demo|coordinator|worker|token|cert|storage|whoami|deploy|run|inspect|migrate|recover|migration|cancel-migration|nodes|node|drain|resume")
 	}
 	if args[0] == "version" {
 		if len(args) != 1 {
@@ -36,6 +37,9 @@ func Execute(ctx context.Context, args []string) error {
 		}
 		_, err := fmt.Fprintln(os.Stdout, version)
 		return err
+	}
+	if args[0] == "demo" {
+		return runDemo(ctx, args[1:])
 	}
 	if args[0] == "coordinator" {
 		return coordinator(ctx, args[1:])
@@ -283,6 +287,22 @@ func coordinator(ctx context.Context, args []string) error {
 		<-done
 		return err
 	}
+}
+
+func runDemo(ctx context.Context, args []string) error {
+	fs := flag.NewFlagSet("demo", flag.ContinueOnError)
+	listen := fs.String("listen", "127.0.0.1:8088", "address of the demo page")
+	verbose := fs.Bool("verbose", false, "show worker logs")
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return nil
+		}
+		return err
+	}
+	if fs.NArg() != 0 {
+		return errors.New("usage: parallax demo [--listen ADDRESS] [--verbose]")
+	}
+	return demo.Run(ctx, *listen, *verbose)
 }
 
 func runWorker(ctx context.Context, args []string) error {

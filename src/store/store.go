@@ -296,7 +296,7 @@ func (s *Store) RegisterResources(id string, languages []string, resources *core
 
 func (s *Store) available(id string) bool {
 	node, ok := s.nodes[id]
-	return ok && time.Since(node.LastSeen) < core.HeartbeatTTL
+	return ok && time.Since(node.LastSeen) < s.policy.Config.HeartbeatTTL
 }
 
 func (s *Store) eligible(id, language string) bool {

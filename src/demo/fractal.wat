@@ -1,0 +1,92 @@
+;; Parallax guest: render the Mandelbrot set a few rows per step.
+;; Input:  u32 width, height, rows per step, iterations; f64 centre x, centre y, span.
+;; State:  u32 next row, then one byte per finished pixel.
+;; Result: one byte per pixel; 0 is inside the set.
+(module
+  (memory (export "memory") 33)
+  (global $width (mut i32) (i32.const 0))
+  (global $height (mut i32) (i32.const 0))
+  (global $batch (mut i32) (i32.const 0))
+  (global $limit (mut i32) (i32.const 0))
+  (global $cx (mut f64) (f64.const 0))
+  (global $cy (mut f64) (f64.const 0))
+  (global $span (mut f64) (f64.const 0))
+  (global $row (mut i32) (i32.const 0))
+  (global $pixels i32 (i32.const 65536))
+  ;; The host uses one buffer at a time, so a fixed region is enough.
+  (func (export "alloc") (param $n i32) (result i32)
+    (if (i32.gt_u (local.get $n) (i32.const 1048576)) (then (unreachable)))
+    (i32.const 1114112))
+  (func (export "dealloc") (param i32 i32))
+  (func (export "init") (param $p i32) (param $n i32) (result i32)
+    (if (i32.ne (local.get $n) (i32.const 40)) (then (return (i32.const 1))))
+    (global.set $width (i32.load (local.get $p)))
+    (global.set $height (i32.load offset=4 (local.get $p)))
+    (global.set $batch (i32.load offset=8 (local.get $p)))
+    (global.set $limit (i32.load offset=12 (local.get $p)))
+    (global.set $cx (f64.load offset=16 (local.get $p)))
+    (global.set $cy (f64.load offset=24 (local.get $p)))
+    (global.set $span (f64.load offset=32 (local.get $p)))
+    (i32.or
+      (i32.or (i32.eqz (global.get $batch)) (i32.eqz (global.get $limit)))
+      (i32.or
+        (i32.or (i32.eqz (global.get $width)) (i32.eqz (global.get $height)))
+        (i32.or
+          (i32.or (i32.gt_u (global.get $width) (i32.const 4096)) (i32.gt_u (global.get $height) (i32.const 4096)))
+          (i32.gt_u (i32.mul (global.get $width) (global.get $height)) (i32.const 1048572))))))
+  (func $shade (param $cr f64) (param $ci f64) (result i32)
+    (local $zr f64) (local $zi f64) (local $r2 f64) (local $i2 f64) (local $i i32)
+    (loop $next
+      (local.set $r2 (f64.mul (local.get $zr) (local.get $zr)))
+      (local.set $i2 (f64.mul (local.get $zi) (local.get $zi)))
+      (if (f64.gt (f64.add (local.get $r2) (local.get $i2)) (f64.const 4))
+        (then (return (i32.add (i32.const 1) (i32.trunc_f64_u
+          (f64.mul (f64.const 254) (f64.sqrt (f64.div
+            (f64.convert_i32_u (local.get $i)) (f64.convert_i32_u (global.get $limit))))))))))
+      (local.set $zi (f64.add (f64.mul (f64.mul (f64.const 2) (local.get $zr)) (local.get $zi)) (local.get $ci)))
+      (local.set $zr (f64.add (f64.sub (local.get $r2) (local.get $i2)) (local.get $cr)))
+      (local.set $i (i32.add (local.get $i) (i32.const 1)))
+      (br_if $next (i32.lt_u (local.get $i) (global.get $limit))))
+    (i32.const 0))
+  (func (export "step") (result i32)
+    (local $x i32) (local $done i32) (local $scale f64) (local $ci f64)
+    (local.set $scale (f64.div (global.get $span) (f64.convert_i32_u (global.get $width))))
+    (block $exit
+      (loop $rows
+        (br_if $exit (i32.ge_u (global.get $row) (global.get $height)))
+        (br_if $exit (i32.ge_u (local.get $done) (global.get $batch)))
+        (local.set $ci (f64.add (global.get $cy) (f64.mul (local.get $scale)
+          (f64.sub (f64.convert_i32_u (global.get $row)) (f64.div (f64.convert_i32_u (global.get $height)) (f64.const 2))))))
+        (local.set $x (i32.const 0))
+        (loop $columns
+          (i32.store8
+            (i32.add (global.get $pixels) (i32.add (i32.mul (global.get $row) (global.get $width)) (local.get $x)))
+            (call $shade
+              (f64.add (global.get $cx) (f64.mul (local.get $scale)
+                (f64.sub (f64.convert_i32_u (local.get $x)) (f64.div (f64.convert_i32_u (global.get $width)) (f64.const 2)))))
+              (local.get $ci)))
+          (local.set $x (i32.add (local.get $x) (i32.const 1)))
+          (br_if $columns (i32.lt_u (local.get $x) (global.get $width))))
+        (global.set $row (i32.add (global.get $row) (i32.const 1)))
+        (local.set $done (i32.add (local.get $done) (i32.const 1)))
+        (br $rows)))
+    (i32.ge_u (global.get $row) (global.get $height)))
+  (func $rendered (result i32) (i32.mul (global.get $row) (global.get $width)))
+  (func $copy (param $to i32) (param $from i32) (param $n i32)
+    (memory.copy (local.get $to) (local.get $from) (local.get $n)))
+  (func (export "state_size") (result i32) (i32.add (i32.const 4) (call $rendered)))
+  (func (export "save") (param $p i32) (param $n i32) (result i32)
+    (i32.store (local.get $p) (global.get $row))
+    (call $copy (i32.add (local.get $p) (i32.const 4)) (global.get $pixels) (call $rendered))
+    (i32.add (i32.const 4) (call $rendered)))
+  (func (export "restore") (param $p i32) (param $n i32) (result i32)
+    (if (i32.lt_u (local.get $n) (i32.const 4)) (then (return (i32.const 1))))
+    (global.set $row (i32.load (local.get $p)))
+    (if (i32.gt_u (global.get $row) (global.get $height)) (then (return (i32.const 1))))
+    (if (i32.ne (local.get $n) (i32.add (i32.const 4) (call $rendered))) (then (return (i32.const 1))))
+    (call $copy (global.get $pixels) (i32.add (local.get $p) (i32.const 4)) (call $rendered))
+    (i32.const 0))
+  (func (export "result_size") (result i32) (call $rendered))
+  (func (export "result") (param $p i32) (param $n i32) (result i32)
+    (call $copy (local.get $p) (global.get $pixels) (call $rendered))
+    (call $rendered)))

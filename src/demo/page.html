@@ -1,0 +1,268 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Parallax demo</title>
+<style>
+/* Inter, copyright The Inter Project Authors, SIL Open Font License 1.1. */
+@font-face { font-family: Inter; src: url("/inter.woff2") format("woff2"); font-weight: 100 900; }
+:root {
+  color-scheme: dark;
+  zoom: .9;
+  --text: #f7f8f8; --second: #d0d6e0; --third: #969ba5; --fourth: #70757d;
+  --edge: rgb(255 255 255 / .11); --faint: rgb(255 255 255 / .07);
+  --a: #7f8cff; --b: #f2994a; --c: #4cc38a; --red: #eb5757;
+}
+* { box-sizing: border-box; }
+body { margin: 0; min-height: calc(100vh / .9); display: grid; padding: 8px; background: #08090a; color: var(--second); font: 450 13px/20px Inter, system-ui, sans-serif; letter-spacing: -.01em; -webkit-font-smoothing: antialiased; }
+h1, h2, ol { margin: 0; padding: 0; }
+main { width: 100%; max-width: 1180px; margin: auto; overflow: hidden; border: 1px solid var(--edge); border-radius: 8px; background: #0f1011; }
+.view { display: grid; grid-template-columns: minmax(0, 1fr) 256px; }
+article { min-width: 0; padding: 20px 20px 14px; }
+aside { padding: 14px 8px; border-left: 1px solid var(--faint); }
+h1 { color: var(--text); font-size: 20px; font-weight: 590; line-height: 26px; letter-spacing: -.017em; }
+.chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 10px 0 14px; }
+.chip { display: flex; align-items: center; gap: 6px; height: 24px; padding: 0 9px 0 7px; border: 1px solid var(--edge); border-radius: 5px; color: var(--third); font-size: 12px; font-variant-numeric: tabular-nums; }
+.chip b { color: var(--second); font-weight: 540; }
+.picture { position: relative; overflow: hidden; border-radius: 4px; background: #08090a; box-shadow: 0 0 0 1px var(--faint); }
+canvas { display: block; width: 100%; }
+#scan { position: absolute; right: 0; left: 0; height: 1px; background: linear-gradient(90deg, var(--tone), transparent); }
+#message { display: flex; align-items: center; gap: 8px; height: 28px; margin-top: 12px; color: var(--second); font-weight: 510; }
+#again { margin-left: auto; }
+h2 { padding: 0 8px 6px; color: var(--third); font-size: 12px; font-weight: 510; }
+.worker { display: flex; align-items: center; gap: 9px; height: 42px; padding: 0 6px 0 8px; border-radius: 6px; }
+.worker.active { background: rgb(255 255 255 / .045); }
+.worker b { color: var(--text); font-weight: 540; }
+.worker .about { flex: 1; min-width: 0; line-height: 16px; }
+.worker small { display: block; color: var(--third); font-size: 11.5px; font-variant-numeric: tabular-nums; }
+svg { display: block; flex: none; }
+button { display: flex; align-items: center; gap: 7px; height: 26px; padding: 0 5px 0 10px; border: 1px solid var(--edge); border-radius: 5px; background: rgb(255 255 255 / .04); color: var(--second); font: inherit; font-size: 12px; font-weight: 540; cursor: pointer; }
+button:hover { background: rgb(255 255 255 / .09); color: var(--text); }
+button:focus-visible { outline: 2px solid var(--a); outline-offset: 2px; }
+kbd { min-width: 16px; height: 16px; border-radius: 4px; background: rgb(255 255 255 / .08); color: var(--third); font: 500 10.5px/16px Inter, system-ui, sans-serif; text-align: center; }
+.active button { border-color: transparent; background: #d94848; color: #fff; }
+.active button:hover { background: var(--red); }
+.active kbd { background: rgb(0 0 0 / .2); color: #ffdcdc; }
+[hidden] { display: none !important; }
+.activity { margin-top: 18px; }
+#events { height: 196px; overflow: hidden; list-style: none; }
+#events li { position: relative; display: flex; align-items: center; gap: 9px; height: 28px; padding: 0 8px; white-space: nowrap; animation: enter .18s ease-out; }
+#events li:not(:last-child)::after { position: absolute; top: 22px; left: 14.5px; width: 1px; height: 12px; background: var(--edge); content: ""; }
+#events b { color: var(--text); font-weight: 540; }
+#events time { margin-left: auto; color: var(--fourth); font-size: 11.5px; font-variant-numeric: tabular-nums; }
+footer { padding: 10px 20px 11px; border-top: 1px solid var(--faint); color: var(--fourth); font-size: 11.5px; line-height: 16px; }
+@keyframes enter { from { opacity: 0; transform: translateY(-3px); } }
+@media (prefers-reduced-motion: reduce) { #events li { animation: none; } }
+@media (max-width: 720px) { .view { grid-template-columns: minmax(0, 1fr); } aside { border: 0; border-top: 1px solid var(--faint); } }
+</style>
+<main>
+  <div class="view">
+    <article>
+      <h1>Kill the worker. Keep the job.</h1>
+      <div class="chips" id="chips"></div>
+      <div class="picture"><canvas id="canvas" role="img" aria-label="Mandelbrot render, coloured by the worker that drew each row"></canvas><div id="scan" hidden></div></div>
+      <div id="message"><span id="mark"></span><span id="text" role="status">Starting three workers…</span><button id="again" hidden>Run again <kbd>R</kbd></button></div>
+    </article>
+    <aside>
+      <h2>Workers</h2><div id="workers"></div>
+      <div class="activity"><h2>Activity</h2><ol id="events"></ol></div>
+    </aside>
+  </div>
+  <footer>Three real worker processes on this computer. Kill sends SIGKILL. A silent worker is given up on after 3 seconds here; the default is 30.</footer>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const tones = { NN001: 'var(--a)', NN002: 'var(--b)', NN003: 'var(--c)' };
+const hues = { NN001: [127, 140, 255], NN002: [242, 153, 74], NN003: [76, 195, 138] };
+const edge = 6, canvas = $('canvas');
+let run = '', started = 0, pixels = new Uint8Array(0), owners = [], drawn = 0, blend = 0, cards = {}, resumed = null, previous = null;
+
+// Icons take only fixed names, tones and numbers, never text from the server.
+function icon(kind, tone = 'var(--fourth)', part = 0) {
+    const ring = `<circle cx="7" cy="7" r="6" fill="none" stroke="${tone}" stroke-width="1.5"`;
+    const solid = `<circle cx="7" cy="7" r="7" fill="${tone}"/><path fill="none" stroke="#0f1011" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" d="`;
+    const body = {
+        idle: `${ring} stroke-dasharray="1.6 1.54"/>`,
+        ring: `${ring}/>`,
+        part: `${ring}/><circle cx="7" cy="7" r="2" fill="none" stroke="${tone}" stroke-width="4" stroke-dasharray="${12.566 * part} 13" transform="rotate(-90 7 7)"/>`,
+        done: `${solid}M4.2 7.2 6.2 9.2 9.9 5.2"/>`,
+        dead: `${solid}M4.9 4.9 9.1 9.1M9.1 4.9 4.9 9.1"/>`,
+    }[kind];
+    return `<svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true">${body}</svg>`;
+}
+
+function element(tag, text, className) {
+    const node = document.createElement(tag);
+    if (text !== undefined) node.textContent = text;
+    if (className) node.className = className;
+    return node;
+}
+function holder(svg) { const node = element('span'); node.innerHTML = svg; return node; }
+function change(node, html) { if (node.dataset.html !== html) node.innerHTML = node.dataset.html = html; }
+
+function post(path) {
+    return fetch(path, { method: 'POST', headers: { 'X-Parallax-Demo': '1' } }).then(async r => {
+        if (!r.ok && r.status !== 409) $('text').textContent = await r.text();
+    }).catch(() => {});
+}
+
+function card(id) {
+    const root = element('div', undefined, 'worker'), mark = element('span'), about = element('div', undefined, 'about');
+    const what = element('small'), button = element('button'), label = element('span');
+    about.append(element('b', id), what);
+    button.id = 'button-' + id;
+    button.append(label, element('kbd', String(Object.keys(cards).length + 1)));
+    button.onclick = () => post(`/workers/${id}/${cards[id].alive ? 'kill' : 'start'}`);
+    root.append(mark, about, button);
+    $('workers').append(root);
+    return { root, mark, what, button, label, alive: true };
+}
+
+const clock = () => { const s = Math.round((performance.now() - started) / 1000); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; };
+
+function log(who, what, svg) {
+    const item = element('li'), text = element('span');
+    text.append(...(who ? [element('b', who), ' ' + what] : [what]));
+    item.append(holder(svg), text, element('time', clock()));
+    $('events').append(item);
+    while ($('events').children.length > 7) $('events').firstChild.remove();
+}
+
+function record(s) { // Turn changes between two polls into activity entries.
+    if (previous?.run !== s.run) {
+        if (!s.run) return;
+        started = performance.now();
+        $('events').replaceChildren();
+        log(s.owner, 'started the job', icon('ring', tones[s.owner]));
+        return;
+    }
+    for (const w of s.workers) {
+        const before = previous.workers.find(p => p.id === w.id);
+        if (before.alive && !w.alive) log(w.id, 'was killed', icon('dead', 'var(--red)'));
+        if (!before.alive && w.alive) log(w.id, 'came back', icon('idle'));
+    }
+    if (s.generation > previous.generation) log(s.owner, `resumed at ${s.rows.length}`, icon('ring', tones[s.owner]));
+    if (s.status === 'completed' && previous.status === 'running') log('', 'Image finished', icon('done', 'var(--c)'));
+}
+
+const mix = (a, b, k) => a.map((c, i) => c + (b[i] - c) * k);
+const stops = [[10, 11, 20], [30, 34, 84], [94, 106, 210], [242, 170, 110], [255, 247, 238]];
+function final(v) { // Black, indigo, amber, white.
+    if (!v) return [0, 0, 0];
+    const t = Math.min(1, v / 215) * (stops.length - 1), k = Math.min(stops.length - 2, Math.floor(t));
+    return mix(stops[k], stops[k + 1], t - k);
+}
+function tinted(v, hue) { // The worker's colour, from dark to white.
+    if (!v) return [0, 0, 0];
+    return mix(mix([8, 9, 10], hue, Math.min(1, .08 + v / 165)), [255, 255, 255], Math.max(0, (v - 135) / 130));
+}
+
+function draw(from, width) {
+    const rows = Math.min(owners.length, Math.floor(pixels.length / width));
+    if (rows <= from) return from;
+    const context = canvas.getContext('2d'), image = context.createImageData(width, rows - from), palettes = {};
+    for (let y = from; y < rows; y++) {
+        const hue = hues[owners[y]];
+        const palette = palettes[owners[y]] ??= Array.from({ length: 256 }, (_, v) => mix(tinted(v, hue), final(v), blend));
+        for (let x = 0; x < width; x++) {
+            const at = ((y - from) * width + x) * 4, colour = x < edge ? hue : palette[pixels[y * width + x]];
+            image.data[at] = colour[0]; image.data[at + 1] = colour[1]; image.data[at + 2] = colour[2]; image.data[at + 3] = 255;
+        }
+    }
+    context.putImageData(image, 0, from);
+    return rows;
+}
+
+function reveal(width) { // Fade from worker colours to the finished picture.
+    const start = performance.now();
+    const frame = now => {
+        blend = Math.max(0, Math.min(1, (now - start) / 900));
+        draw(0, width);
+        if (blend < 1) requestAnimationFrame(frame);
+    };
+    requestAnimationFrame(frame);
+}
+
+function describe(s) {
+    const owner = s.workers.find(w => w.id === s.owner), saved = `${s.rows.length} rows are safe`;
+    const wait = icon('part', 'var(--red)', owner ? owner.waiting_ms / 3000 : 0), good = icon('done', 'var(--c)');
+    if (s.status === 'failed') return ['The job failed: ' + s.failure, icon('dead', 'var(--red)')];
+    if (s.status === 'completed') {
+        if (s.match === undefined) return ['Finished. Checking the image…', icon('ring', 'var(--a)')];
+        return s.match && !s.lost
+            ? ['Finished. Identical to an uninterrupted run.', good]
+            : [`Finished with ${s.lost} saved rows lost. The image ${s.match ? 'matches' : 'does not match'}.`, icon('dead', 'var(--red)')];
+    }
+    if (s.status !== 'running') return ['Starting three workers…', icon('idle')];
+    if (!s.workers.some(w => w.alive)) return [`Every worker is dead, but ${saved}. Start one to continue.`, icon('dead', 'var(--red)')];
+    if (!owner.alive) return owner.waiting_ms > 0
+        ? [`${s.owner} is gone. ${saved}. Recovering in ${(owner.waiting_ms / 1000).toFixed(1)}s`, wait]
+        : [`Handing the job to ${s.target || 'another worker'}…`, wait];
+    if (resumed && performance.now() < resumed.until) return [`${s.owner} picked up at row ${resumed.row}. Nothing was lost.`, good];
+    return [`${s.owner} is rendering. Go on, kill it.`, icon('part', tones[s.owner], s.rows.length / s.height)];
+}
+
+function chips(s) {
+    const checked = s.match !== undefined;
+    return [
+        [icon(s.kills ? 'dead' : 'idle', s.kills ? 'var(--red)' : undefined), 'Killed', s.kills],
+        [icon('part', 'var(--a)', s.rows.length / s.height), 'Saved', `${s.rows.length} / ${s.height}`],
+        [icon(s.lost ? 'dead' : 'done', s.lost ? 'var(--red)' : 'var(--c)'), 'Lost', s.lost],
+        [icon(checked ? (s.match ? 'done' : 'dead') : 'idle', checked ? (s.match ? 'var(--c)' : 'var(--red)') : undefined), 'Image', checked ? (s.match ? 'Identical' : 'Different') : 'Pending'],
+    ].map(([svg, name, value]) => `<span class="chip">${svg}${name} <b>${value}</b></span>`).join('');
+}
+
+async function poll() {
+    try {
+        const s = await (await fetch('/state')).json(), share = s.rows.length / s.height;
+        if (canvas.width !== s.width) { canvas.width = s.width; canvas.height = s.height; }
+        if (s.run !== run) {
+            run = s.run; pixels = new Uint8Array(0); drawn = blend = 0; resumed = null;
+            canvas.getContext('2d').clearRect(0, 0, s.width, s.height);
+        }
+        const have = Math.floor(pixels.length / s.width);
+        if (s.rows.length > have) {
+            const more = new Uint8Array(await (await fetch('/pixels?from=' + have)).arrayBuffer());
+            const next = new Uint8Array(have * s.width + more.length);
+            next.set(pixels.subarray(0, have * s.width)); next.set(more, have * s.width);
+            pixels = next;
+        }
+        owners = s.rows;
+        drawn = draw(Math.min(drawn, owners.length), s.width);
+        if (previous?.run === s.run && s.generation > previous.generation && !s.lost) resumed = { row: s.rows.length, until: performance.now() + 2500 };
+        if (previous?.run === s.run && previous.status === 'running' && s.status === 'completed') reveal(s.width);
+        for (const w of s.workers) {
+            const c = cards[w.id] ??= card(w.id), active = w.alive && s.status === 'running' && s.owner === w.id;
+            c.alive = w.alive;
+            c.root.className = 'worker' + (active ? ' active' : '');
+            change(c.mark, w.alive ? (active ? icon('part', tones[w.id], share) : icon(w.rows ? 'ring' : 'idle', w.rows ? tones[w.id] : undefined)) : icon('dead', 'var(--red)'));
+            c.what.textContent = (w.alive ? (active ? 'Rendering' : 'Standing by') : 'Killed') + (w.rows ? ` · ${w.rows} rows` : '');
+            c.label.textContent = w.alive ? 'Kill' : 'Start';
+            c.button.setAttribute('aria-label', `${c.label.textContent} ${w.id}`);
+        }
+        const [text, svg] = describe(s), rendering = s.status === 'running' && s.workers.some(w => w.id === s.owner && w.alive);
+        $('text').textContent = text;
+        change($('mark'), svg); change($('chips'), chips(s));
+        $('scan').hidden = !rendering;
+        $('scan').style.top = 100 * share + '%';
+        $('scan').style.setProperty('--tone', tones[s.owner]);
+        $('again').hidden = !['completed', 'failed'].includes(s.status);
+        record(s);
+        if (!s.status) post('/run');
+        previous = s;
+    } catch {
+        $('text').textContent = 'The demo has stopped. Run it again from your terminal.';
+        change($('mark'), icon('dead', 'var(--red)'));
+        $('scan').hidden = true;
+    }
+    setTimeout(poll, 100);
+}
+$('again').onclick = () => post('/run');
+addEventListener('keydown', event => {
+    if (event.repeat || event.metaKey || event.ctrlKey || event.altKey) return;
+    if (event.key === 'r' && !$('again').hidden) $('again').click();
+    Object.values(cards)[Number(event.key) - 1]?.button.click();
+});
+poll();
+</script>
+</html>

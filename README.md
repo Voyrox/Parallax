@@ -13,7 +13,7 @@ A distributed execution runtime for workloads that don't have to stay on one mac
 [![Platform](https://img.shields.io/badge/Platform-Linux-222222?style=flat-square&logo=linux&logoColor=white)](https://www.kernel.org/)
 [![Downloads](https://img.shields.io/npm/dt/%40voyrox%2Fparallax-sdk?style=flat-square&label=Downloads&color=F38020&logo=npm&logoColor=white)](https://www.npmjs.com/package/@voyrox/parallax-sdk)
 
-[Quick start](#quick-start) · [Write a guest](docs/REFERENCE.md#write-a-guest) · [SDKs](#sdks) · [Deployments](#deploy) · [Architecture](docs/REFERENCE.md#architecture) · [Benchmarks](benchmarks/README.md) · [Roadmap](plan.md) · [Development](#development)
+[Demo](#try-the-demo) · [Quick start](#quick-start) · [Write a guest](docs/REFERENCE.md#write-a-guest) · [SDKs](#sdks) · [Deployments](#deploy) · [Architecture](docs/REFERENCE.md#architecture) · [Benchmarks](benchmarks/README.md) · [Roadmap](plan.md) · [Development](#development)
 
 </div>
 
@@ -26,6 +26,26 @@ Move a running job to another worker without losing its saved progress, or resum
 Control it all from the CLI, the HTTP API, or the Go, TypeScript, and Python SDKs.
 
 </div>
+
+<div align="center">
+
+![Two workers are killed while rendering an image. Each time, another worker continues from the last saved row, and the finished image is identical to an uninterrupted run.](docs/images/demo.gif)
+
+**Kill the worker. Keep the job.** A real recording, played at 1.5× speed.
+
+</div>
+
+### Try the demo
+
+On Linux or WSL with [Go](https://go.dev/dl/) installed:
+
+```sh
+git clone https://github.com/Voyrox/Parallax.git
+cd Parallax
+go run . demo
+```
+
+Open http://127.0.0.1:8088 and press **Kill** as often as you like. The demo starts a coordinator and three worker processes on your computer, and removes everything when you press Ctrl+C. It treats a silent worker as dead after 3 seconds so you don't have to wait; the normal setting is 30.
 
 ## Quick start
 

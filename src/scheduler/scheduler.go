@@ -16,7 +16,9 @@ const (
 )
 
 type Config struct {
-	Placement       string
+	Placement string
+	// HeartbeatTTL is how long a silent worker keeps its jobs before it counts as offline.
+	HeartbeatTTL    time.Duration
 	Auto            bool
 	AutoRecover     bool
 	RecoveryBackoff time.Duration
@@ -31,14 +33,17 @@ type Config struct {
 }
 
 func Default() Config {
-	return Config{Placement: LeastJobs, RecoveryBackoff: 5 * time.Second, RequestTimeout: 30 * time.Second, PrepareTimeout: 30 * time.Second, Freshness: 8 * time.Second, Cooldown: 60 * time.Second, Dwell: 10 * time.Second, Samples: 3, Budget: 1, Margin: 0.75}
+	return Config{Placement: LeastJobs, HeartbeatTTL: core.HeartbeatTTL, RecoveryBackoff: 5 * time.Second, RequestTimeout: 30 * time.Second, PrepareTimeout: 30 * time.Second, Freshness: 8 * time.Second, Cooldown: 60 * time.Second, Dwell: 10 * time.Second, Samples: 3, Budget: 1, Margin: 0.75}
 }
 
 func (c Config) Validate() error {
 	if c.Placement != LeastJobs && c.Placement != RoundRobin && c.Placement != Capacity {
 		return errors.New("invalid placement policy")
 	}
-	if c.Freshness <= 0 || c.Freshness >= core.HeartbeatTTL || c.RecoveryBackoff <= 0 || c.RecoveryBackoff > time.Hour || c.RequestTimeout <= 0 || c.RequestTimeout > time.Hour || c.PrepareTimeout <= 0 || c.PrepareTimeout > time.Hour || c.Cooldown <= 0 || c.Dwell <= 0 || c.Samples < 2 || c.Samples > 20 || c.Budget < 1 || c.Budget > 100 || math.IsNaN(c.Margin) || math.IsInf(c.Margin, 0) || c.Margin <= 0 || c.Margin > 1 {
+	if c.HeartbeatTTL < time.Second || c.HeartbeatTTL > core.HeartbeatTTL {
+		return errors.New("heartbeat TTL must be between 1s and 30s")
+	}
+	if c.Freshness <= 0 || c.Freshness >= c.HeartbeatTTL || c.RecoveryBackoff <= 0 || c.RecoveryBackoff > time.Hour || c.RequestTimeout <= 0 || c.RequestTimeout > time.Hour || c.PrepareTimeout <= 0 || c.PrepareTimeout > time.Hour || c.Cooldown <= 0 || c.Dwell <= 0 || c.Samples < 2 || c.Samples > 20 || c.Budget < 1 || c.Budget > 100 || math.IsNaN(c.Margin) || math.IsInf(c.Margin, 0) || c.Margin <= 0 || c.Margin > 1 {
 		return errors.New("invalid scheduler configuration")
 	}
 	return nil
@@ -92,8 +97,8 @@ func fresh(w Worker, now time.Time, c Config) bool {
 	return w.Node.Resources != nil && w.Node.ResourceAt != nil && ValidResources(*w.Node.Resources) && !w.Node.ResourceAt.After(now) && now.Sub(*w.Node.ResourceAt) <= c.Freshness
 }
 
-func eligible(w Worker, language string, now time.Time) bool {
-	return !w.Node.Draining && !w.Node.LastSeen.After(now) && now.Sub(w.Node.LastSeen) < core.HeartbeatTTL && core.Supports(w.Node.Languages, language)
+func (p *Policy) eligible(w Worker, language string, now time.Time) bool {
+	return !w.Node.Draining && !w.Node.LastSeen.After(now) && now.Sub(w.Node.LastSeen) < p.Config.HeartbeatTTL && core.Supports(w.Node.Languages, language)
 }
 
 func pressure(w Worker) float64 {
@@ -116,7 +121,7 @@ func headroom(w Worker) bool {
 func (p *Policy) Place(workers []Worker, language string, now time.Time) string {
 	valid := []Worker{}
 	for _, w := range workers {
-		if eligible(w, language, now) {
+		if p.eligible(w, language, now) {
 			valid = append(valid, w)
 		}
 	}
@@ -167,7 +172,7 @@ func (p *Policy) Relocate(workers []Worker, jobs []Job, now time.Time, active in
 	current := map[string]Worker{}
 	for _, w := range workers {
 		id := w.Node.ID
-		if !fresh(w, now, p.Config) || now.Sub(w.Node.LastSeen) >= core.HeartbeatTTL || w.Node.Draining {
+		if !fresh(w, now, p.Config) || now.Sub(w.Node.LastSeen) >= p.Config.HeartbeatTTL || w.Node.Draining {
 			delete(p.observations, id)
 			continue
 		}
@@ -202,7 +207,7 @@ func (p *Policy) Relocate(workers []Worker, jobs []Job, now time.Time, active in
 			continue
 		}
 		for id, target := range current {
-			if id == j.Owner || !eligible(target, j.Language, now) || !headroom(target) {
+			if id == j.Owner || !p.eligible(target, j.Language, now) || !headroom(target) {
 				continue
 			}
 			before := score(source)

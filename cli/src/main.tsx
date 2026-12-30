@@ -143,7 +143,7 @@ async function run() {
         console.log(machine ? JSON.stringify({version}) : version);
         return;
     }
-    if (['coordinator', 'worker', 'token', 'cert', 'storage'].includes(command)) {
+    if (['demo', 'coordinator', 'worker', 'token', 'cert', 'storage'].includes(command)) {
         let profile = {url: '', token: ''};
         if (command === 'worker') {
             const urlIndex = args.findIndex(x => x === '--url' || x === '-url');

@@ -155,7 +155,7 @@ func (s *Store) lifecycle(tx *sql.Tx, workers []scheduler.Worker, active int) (*
 		for _, j := range jobs {
 			online := s.available(j.owner)
 			if recovering {
-				if !s.policy.Config.AutoRecover || online || now.Sub(s.started) < core.HeartbeatTTL {
+				if !s.policy.Config.AutoRecover || online || now.Sub(s.started) < s.policy.Config.HeartbeatTTL {
 					continue
 				}
 				if j.activeStatus == core.MigrationPreparing && s.eligible(j.activeTarget, j.language) {
