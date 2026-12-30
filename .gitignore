@@ -53,6 +53,11 @@ go.work.sum
 /examples/cloudflare-worker/.dev.vars
 /examples/cloudflare-worker/.dev.vars.*
 /examples/cloudflare-worker/node_modules/
+/examples/*/node_modules/
+/examples/*/package-lock.json
+/examples/*/.venv/
+/examples/**/__pycache__/
+/examples/fractal/mandelbrot.png
 
 /deploy/__pycache__/
 /cross-host-report.json

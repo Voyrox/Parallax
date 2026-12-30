@@ -88,6 +88,8 @@ test: deps
 	$(NODEJS) --test sdk/typescript/client.test.mjs examples/cloudflare-worker/src/index.test.mjs
 	$(PYTHON) -m unittest discover -s deploy -p 'test_partition_proxy.py'
 	cd sdk/python && $(PYTHON) -m unittest discover -s tests
+	$(NODEJS) --test examples/routes/optimize.test.mjs examples/fractal/mandelbrot.test.mjs examples/forecast/simulate.test.mjs
+	cd examples/logwatch && $(PYTHON) -m unittest
 
 fmt:
 	@"$$($(GO) env GOROOT)/bin/gofmt" -w main.go src sdk/go integration

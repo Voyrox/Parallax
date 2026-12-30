@@ -19,9 +19,13 @@ A distributed execution runtime for workloads that don't have to stay on one mac
 
 ---
 
-Run jobs across your own Linux workers. Move a running job to another worker, or pick up from its last saved checkpoint after a failure.
+<div align="center">
 
-**Guest runtimes:** WebAssembly · JavaScript · TypeScript · Python
+Parallax runs long-lived jobs across your own Linux machines and saves a checkpoint as they go.<br>
+Move a running job to another worker without losing its saved progress, or resume it from the last checkpoint when a machine fails.<br>
+Control it all from the CLI, the HTTP API, or the Go, TypeScript, and Python SDKs.
+
+</div>
 
 ## Quick start
 
@@ -203,6 +207,17 @@ Poll `GET /v1/jobs/{id}` to inspect the job. The API represents byte fields as b
 
 </details>
 
+## Example projects
+
+| Project | Language | What it does |
+| --- | --- | --- |
+| [Logwatch](examples/logwatch/) | Python | Turns access logs into an incident report |
+| [Routes](examples/routes/) | TypeScript | Finds short delivery routes, even when moved mid-search |
+| [Fractal](examples/fractal/) | JavaScript | Renders the Mandelbrot set to a PNG |
+| [Forecast](examples/forecast/) | Go | Simulates a project plan across workers to predict when it will finish |
+
+Run them all on your machine with the [example cluster](examples/README.md#start-a-local-cluster).
+
 ## Deploy
 
 | Environment | Start here |
@@ -214,7 +229,7 @@ Poll `GET /v1/jobs/{id}` to inspect the job. The API represents byte fields as b
 
 ## Documentation
 
-- [Guest ABI](guest/ABI.md) and examples: [Wasm](examples/batch/), [JavaScript](examples/javascript/), [TypeScript](examples/typescript/), [Python](examples/python/)
+- [Guest ABI](guest/ABI.md) and examples: [Wasm](examples/batch/), [JavaScript](examples/javascript/), [TypeScript](examples/typescript/), [Python](examples/python/) · [All examples](examples/README.md)
 - [Architecture, scheduling, and CLI](docs/REFERENCE.md) · [Operations and recovery](docs/OPERATIONS.md)
 - [Benchmarks](benchmarks/README.md) · [Linux runtime downloads](RELEASE.md#linux-runtime-archives) · [Roadmap](plan.md)
 

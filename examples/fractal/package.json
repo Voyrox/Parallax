@@ -1,0 +1,16 @@
+{
+  "name": "parallax-example-fractal",
+  "private": true,
+  "description": "Mandelbrot renderer running on Parallax",
+  "type": "module",
+  "scripts": {
+    "start": "node render.mjs",
+    "test": "node --test"
+  },
+  "engines": {
+    "node": ">=24"
+  },
+  "dependencies": {
+    "@voyrox/parallax-sdk": "^1.2.0"
+  }
+}

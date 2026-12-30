@@ -63,6 +63,11 @@ jobs:
         run: |
           python3 -m unittest discover -s tests
           python3 -m pip wheel . --no-deps -w "$RUNNER_TEMP/python-sdk"
+      - name: Test the example projects
+        run: |
+          node --test examples/routes/optimize.test.mjs examples/fractal/mandelbrot.test.mjs examples/forecast/simulate.test.mjs
+          cd examples/logwatch
+          python3 -m unittest
       - name: Build and verify Linux release archives
         run: |
           version=${GITHUB_SHA}

@@ -764,7 +764,7 @@ go test ./integration -bench=. -run='^$'
 | sdk/python/ | Dependency-free Python client |
 | deploy/ | Docker and Kubernetes bootstrap configuration and smoke tests |
 | cli/ | TypeScript terminal interface |
-| examples/ | Runnable guest workloads |
+| examples/ | Example projects, minimal guests and a local cluster script |
 | integration/ | Runtime, recovery, migration and authorization tests |
 | benchmarks/ | Workload harness, methodology and raw results |
 
