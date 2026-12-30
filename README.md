@@ -13,7 +13,7 @@ A distributed execution runtime for workloads that don't have to stay on one mac
 [![Platform](https://img.shields.io/badge/Platform-Linux-222222?style=flat-square&logo=linux&logoColor=white)](https://www.kernel.org/)
 [![Downloads](https://img.shields.io/npm/dt/%40voyrox%2Fparallax-sdk?style=flat-square&label=Downloads&color=F38020&logo=npm&logoColor=white)](https://www.npmjs.com/package/@voyrox/parallax-sdk)
 
-[Quick start](#quick-start) · [Write a guest](docs/REFERENCE.md#write-a-guest) · [SDKs](#sdks) · [Deployments](#deploy) · [Architecture](docs/REFERENCE.md#architecture) · [Benchmarks](benchmarks/README.md) · [Roadmap](plan.md)
+[Quick start](#quick-start) · [Write a guest](docs/REFERENCE.md#write-a-guest) · [SDKs](#sdks) · [Deployments](#deploy) · [Architecture](docs/REFERENCE.md#architecture) · [Benchmarks](benchmarks/README.md) · [Roadmap](plan.md) · [Development](#development)
 
 </div>
 
@@ -29,53 +29,85 @@ Control it all from the CLI, the HTTP API, or the Go, TypeScript, and Python SDK
 
 ## Quick start
 
-### Install
+Use Parallax from your own project. You don't need to clone this repository.
 
-**Requires:** Linux or WSL · Go 1.26.12 (pinned in `go.mod`) · Node.js 24+ · GNU Make
+### 1. Install an SDK
 
 ```sh
-git clone https://github.com/Voyrox/Parallax.git
-cd Parallax
-make install
-export PATH="$HOME/.local/bin:$PATH"
-make run
+pip install parallax-runtime                         # Python 3.10+
+npm install @voyrox/parallax-sdk                     # TypeScript or JavaScript
+go get github.com/Voyrox/Parallax/sdk/go@latest      # Go
 ```
 
-Bun 1.5+ works as an alternative to npm for all JavaScript targets:
+### 2. Connect to a cluster
+
+Set the coordinator's address and an operator token. If someone else runs your cluster, ask them for both.
 
 ```sh
-make install JS=bun
+export PARALLAX_URL=https://parallax.example.com
+export PARALLAX_TOKEN=your-operator-token
 ```
 
 <details>
-<summary><strong>Connect two workers and migrate your first job</strong></summary>
+<summary><strong>No cluster yet? Start one on your machine</strong></summary>
 
-With the coordinator running, start each worker in its own terminal from the repository root:
-
-```sh
-# Worker A
-PARALLAX_TOKEN="$(make token ROLE=worker SUBJECT=node-a)" make worker NODE=node-a
-
-# Worker B
-PARALLAX_TOKEN="$(make token ROLE=worker SUBJECT=node-b)" make worker NODE=node-b
-```
-
-In an operator terminal, run `make token`, then `parallax login http://127.0.0.1:8080` and paste the token. The sample uses Python 3 to generate its input:
+You need Linux or WSL and Python 3. Download the prebuilt runtime (on ARM, replace `amd64` with `arm64`) and start a coordinator:
 
 ```sh
-python3 -c 'import struct; open("input.bin", "wb").write(struct.pack("<I", 20000))'
-parallax nodes
-parallax deploy batch-wasm examples/batch/batch.wasm
-parallax run batch-wasm input.bin node-a
-parallax migrate JOB_ID node-b
-parallax inspect JOB_ID
+curl -fsSL https://github.com/Voyrox/Parallax/releases/download/v1.1.0/parallax-runtime-1.1.0-linux-amd64.tar.gz | tar -xz
+./parallax-runtime coordinator --data ./parallax-data
 ```
 
-Replace `JOB_ID` with the ID printed by `parallax run` and request migration while the job is running. A successful handoff moves ownership to `node-b` at generation 2. The completed Wasm job returns `200010000` as a binary integer.
+In a second terminal, in the same folder, start a worker:
+
+```sh
+export PARALLAX_TOKEN="$(./parallax-runtime token --data ./parallax-data --role worker --subject node-a)"
+./parallax-runtime worker --id node-a --allow-native-guest
+```
+
+In a third terminal, in the same folder, set your connection details:
+
+```sh
+export PARALLAX_URL=http://127.0.0.1:8080
+export PARALLAX_TOKEN="$(./parallax-runtime token --data ./parallax-data --subject me)"
+```
+
+`--allow-native-guest` runs job code directly on your machine with your permissions, so only run code you trust. This local setup uses plain HTTP, which the Python and Go SDKs accept on localhost. The TypeScript SDK needs [HTTPS](docs/REFERENCE.md#certificate-management).
 
 </details>
 
-Run `parallax` to search commands in the terminal dashboard, or `parallax --help` for the full list.
+### 3. Run your first job
+
+Save this as `hello.py` and run `python hello.py`:
+
+```python
+import os
+from parallax_runtime import Parallax
+
+# This function runs on a worker. Parallax saves `state` after every step.
+SOURCE = """
+def step(state, input):
+    state = state or {"n": 0, "sum": 0}
+    for _ in range(min(100, input["limit"] - state["n"])):
+        state["n"] += 1
+        state["sum"] += state["n"]
+    return {"state": state, "done": state["n"] == input["limit"], "result": state["sum"]}
+"""
+
+client = Parallax(os.environ["PARALLAX_URL"], os.environ["PARALLAX_TOKEN"])
+client.deploy("sum", "python", SOURCE)
+
+job = client.submit("sum", {"limit": 5_000})
+print("Running on", job.owner)
+print("Result:", client.wait(job.id, timeout=120).json())
+```
+
+```text
+Running on node-a
+Result: 12502500
+```
+
+If a worker stops partway through, the job can continue from its last saved step on another one. Next, see the [Go and TypeScript SDKs](#sdks), try the [example projects](#example-projects), or [write your own guest](docs/REFERENCE.md#write-a-guest).
 
 ## SDKs
 
@@ -222,7 +254,7 @@ Run them all on your machine with the [example cluster](examples/README.md#start
 
 | Environment | Start here |
 | --- | --- |
-| Linux or WSL | `make install` and `make run` |
+| Linux or WSL | [Prebuilt runtime](#2-connect-to-a-cluster) or [build from source](#build-from-source) |
 | Docker Compose | [Coordinator and two Wasm workers over TLS](docs/REFERENCE.md#docker-compose) |
 | Kubernetes | [Persistent coordinator and individually authenticated workers](docs/REFERENCE.md#kubernetes) |
 | Cloudflare Workers | [HTTPS gateway to a Parallax cluster](examples/cloudflare-worker/) |
@@ -231,16 +263,70 @@ Run them all on your machine with the [example cluster](examples/README.md#start
 
 - [Guest ABI](guest/ABI.md) and examples: [Wasm](examples/batch/), [JavaScript](examples/javascript/), [TypeScript](examples/typescript/), [Python](examples/python/) · [All examples](examples/README.md)
 - [Architecture, scheduling, and CLI](docs/REFERENCE.md) · [Operations and recovery](docs/OPERATIONS.md)
-- [Benchmarks](benchmarks/README.md) · [Linux runtime downloads](RELEASE.md#linux-runtime-archives) · [Roadmap](plan.md)
+- [Benchmarks](benchmarks/README.md) · [Linux runtime downloads](https://github.com/Voyrox/Parallax/releases/latest) · [Roadmap](plan.md)
 
-### Cross-host validation
+## Development
 
-Use the [SSH harness setup](docs/REFERENCE.md#cross-host-validation) to verify checkpoint handoff between independent Linux hosts.
+This section is for working on Parallax itself. To use it in your project, follow the [quick start](#quick-start).
+
+### Build from source
+
+**Requires:** Linux or WSL · Go 1.26.12 (pinned in `go.mod`) · Node.js 24+ · GNU Make
+
+```sh
+git clone https://github.com/Voyrox/Parallax.git
+cd Parallax
+make install
+export PATH="$HOME/.local/bin:$PATH"
+make run
+```
+
+Bun 1.5+ works as an alternative to npm for all JavaScript targets:
+
+```sh
+make install JS=bun
+```
+
+<details>
+<summary><strong>Connect two workers and migrate a job</strong></summary>
+
+With the coordinator running, start each worker in its own terminal from the repository root:
+
+```sh
+# Worker A
+PARALLAX_TOKEN="$(make token ROLE=worker SUBJECT=node-a)" make worker NODE=node-a
+
+# Worker B
+PARALLAX_TOKEN="$(make token ROLE=worker SUBJECT=node-b)" make worker NODE=node-b
+```
+
+In an operator terminal, run `make token`, then `parallax login http://127.0.0.1:8080` and paste the token. The sample uses Python 3 to generate its input:
+
+```sh
+python3 -c 'import struct; open("input.bin", "wb").write(struct.pack("<I", 20000))'
+parallax nodes
+parallax deploy batch-wasm examples/batch/batch.wasm
+parallax run batch-wasm input.bin node-a
+parallax migrate JOB_ID node-b
+parallax inspect JOB_ID
+```
+
+Replace `JOB_ID` with the ID printed by `parallax run` and request migration while the job is running. A successful handoff moves ownership to `node-b` at generation 2. The completed Wasm job returns `200010000` as a binary integer.
+
+</details>
+
+Run `parallax` to search commands in the terminal dashboard, or `parallax --help` for the full list.
+
+### Test
 
 ```sh
 make test lint    # Tests and static checks
 make bench        # Go microbenchmarks
 make benchmark    # End-to-end workloads
 ```
+
+### Cross-host validation
+
+Use the [SSH harness setup](docs/REFERENCE.md#cross-host-validation) to verify checkpoint handoff between independent Linux hosts.
 
 [License](LICENSE)

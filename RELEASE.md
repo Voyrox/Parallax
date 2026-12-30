@@ -16,7 +16,7 @@ The Linux release preview is for evaluation on trusted infrastructure. The follo
 
 ## Linux runtime archives
 
-Download the `parallax-release` artifact from a successful [Go workflow run](https://github.com/Voyrox/Parallax/actions/workflows/go.yml) on the upstream default branch or a release tag. The artifact contains separate `linux-amd64` and `linux-arm64` archives and a `SHA256SUMS` file. The archive version is the commit SHA for branch builds and the tag for tagged builds. Use the archive for your host architecture.
+Download tagged versions from [GitHub Releases](https://github.com/Voyrox/Parallax/releases). For unreleased builds, download the `parallax-release` artifact from a successful [Go workflow run](https://github.com/Voyrox/Parallax/actions/workflows/go.yml) on the upstream default branch or a release tag. The artifact contains separate `linux-amd64` and `linux-arm64` archives and a `SHA256SUMS` file. The archive version is the commit SHA for branch builds and the tag for tagged builds. Use the archive for your host architecture.
 
 ```sh
 sha256sum -c SHA256SUMS
@@ -25,7 +25,7 @@ install -Dm755 parallax-runtime "$HOME/.local/bin/parallax-runtime"
 "$HOME/.local/bin/parallax-runtime" version
 ```
 
-The archives contain the Go runtime and license. Install the interactive CLI [from source](README.md#install) if you need its login/profile UI. The workflow uploads preview artifacts to the CI run; it does not publish a GitHub release.
+The archives contain the Go runtime and license. Install the interactive CLI [from source](README.md#build-from-source) if you need its login/profile UI.
 
 To reproduce the archives on Linux with GNU tar and the same Go toolchain:
 
