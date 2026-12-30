@@ -31,8 +31,6 @@ Control it all from the CLI, the HTTP API, or the Go, TypeScript, and Python SDK
 
 ![A terminal shows three workers rendering an image. The rendering worker is killed again and again, another one continues from the last saved row each time, and the finished image is identical to an uninterrupted run.](docs/images/demo.gif)
 
-**Kill the worker. Keep the job.** A real recording, played at 2.5× speed.
-
 </div>
 
 ### Try the demo
