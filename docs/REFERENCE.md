@@ -458,7 +458,7 @@ Run `parallax` in a terminal to open the dashboard. Type to search commands, pre
 | Command | Purpose |
 | --- | --- |
 | `version` | Report the installed runtime version |
-| `demo` | Open a local page where you can kill workers while a job runs |
+| `demo` | Kill workers while a job runs, in the terminal; add `--web` for a local page |
 | `login URL` | Save an operator or worker token for a coordinator |
 | `whoami` | Verify the active identity |
 | `logout` | Remove local saved credentials |

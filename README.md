@@ -29,9 +29,9 @@ Control it all from the CLI, the HTTP API, or the Go, TypeScript, and Python SDK
 
 <div align="center">
 
-![Two workers are killed while rendering an image. Each time, another worker continues from the last saved row, and the finished image is identical to an uninterrupted run.](docs/images/demo.gif)
+![A terminal shows three workers rendering an image. The rendering worker is killed again and again, another one continues from the last saved row each time, and the finished image is identical to an uninterrupted run.](docs/images/demo.gif)
 
-**Kill the worker. Keep the job.** A real recording, played at 1.5× speed.
+**Kill the worker. Keep the job.** A real recording, played at 2.5× speed.
 
 </div>
 
@@ -45,7 +45,9 @@ cd Parallax
 go run . demo
 ```
 
-Open http://127.0.0.1:8088 and press **Kill** as often as you like. The demo starts a coordinator and three worker processes on your computer, and removes everything when you press Ctrl+C. It treats a silent worker as dead after 3 seconds so you don't have to wait; the normal setting is 30.
+Press `1`, `2` or `3` to kill a worker, `x` to kill all of them, or `c` for chaos mode, which keeps killing whichever worker is rendering. You can also run `kill -9` from another terminal, using the process IDs on screen.
+
+The demo starts a coordinator and three worker processes on your computer, and removes everything when you press `q`. It treats a silent worker as dead after 3 seconds so you don't have to wait; the normal setting is 30. To watch in a browser instead, add `--web`.
 
 ## Quick start
 

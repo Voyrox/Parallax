@@ -1,5 +1,5 @@
-// Package demo runs a small local cluster behind a page where visitors kill
-// workers and watch the job carry on from its last checkpoint.
+// Package demo runs a small local cluster whose workers viewers can kill, in the
+// terminal or on a page, while the job carries on from its last checkpoint.
 package demo
 
 import (
@@ -41,6 +41,7 @@ type process struct {
 	cmd     *exec.Cmd
 	done    chan struct{}
 	stopped time.Time
+	counted bool // guarded by cluster.mu
 }
 
 func (p *process) alive() bool {
@@ -70,24 +71,41 @@ type cluster struct {
 	run     run
 }
 
-// Run serves the demo until ctx is cancelled, then removes everything it created.
-func Run(ctx context.Context, listen string, verbose bool) (retErr error) {
-	host, _, err := net.SplitHostPort(listen)
-	if err != nil {
-		return err
-	}
-	if !loopback(host) {
-		slog.Warn("demo page is reachable from other machines", "listen", listen)
+// Options selects how the demo is shown.
+type Options struct {
+	Web     bool   // serve a page instead of drawing in the terminal
+	Listen  string // address of the page
+	Verbose bool   // print worker logs; only with Web
+}
+
+// Run shows the demo until ctx is cancelled or the viewer quits, then removes
+// everything it created.
+func Run(ctx context.Context, options Options) (retErr error) {
+	if options.Verbose && !options.Web {
+		return errors.New("--verbose needs --web, because logs would cover the terminal demo")
 	}
 	program, err := os.Executable()
 	if err != nil {
 		return err
 	}
-	page, err := net.Listen("tcp", listen)
-	if err != nil {
-		return fmt.Errorf("open the demo page (choose another address with --listen): %w", err)
+	var show func(context.Context, *cluster, <-chan error) error
+	if options.Web {
+		page, err := listenPage(options.Listen)
+		if err != nil {
+			return err
+		}
+		defer page.Close()
+		show = func(ctx context.Context, c *cluster, failed <-chan error) error {
+			return serve(ctx, c, page, failed)
+		}
+	} else {
+		if err := requireTerminal(os.Stdin, os.Stdout); err != nil {
+			return err
+		}
+		show = func(ctx context.Context, c *cluster, failed <-chan error) error {
+			return play(ctx, c, os.Stdin, os.Stdout, failed)
+		}
 	}
-	defer page.Close()
 
 	dir, err := os.MkdirTemp("", "parallax-demo-")
 	if err != nil {
@@ -99,7 +117,7 @@ func Run(ctx context.Context, listen string, verbose bool) (retErr error) {
 		return err
 	}
 	defer func() { retErr = errors.Join(retErr, c.close()) }()
-	if verbose {
+	if options.Verbose {
 		c.logs = os.Stderr
 	}
 
@@ -109,10 +127,8 @@ func Run(ctx context.Context, listen string, verbose bool) (retErr error) {
 	}
 	c.url = "http://" + control.Addr().String()
 	coordinator := &http.Server{Handler: api.New(c.store, c.signer), ReadHeaderTimeout: 5 * time.Second}
-	site := &http.Server{Handler: c.handler(), ReadHeaderTimeout: 5 * time.Second}
 	defer coordinator.Close()
-	defer site.Close()
-	failed := make(chan error, 3)
+	failed := make(chan error, 2)
 	go func() { failed <- coordinator.Serve(control) }()
 	for _, id := range workerIDs {
 		if err := c.start(id); err != nil {
@@ -126,8 +142,29 @@ func Run(ctx context.Context, listen string, verbose bool) (retErr error) {
 			failed <- fmt.Errorf("render reference image: %w", err)
 		}
 	}()
-	go func() { failed <- site.Serve(page) }()
+	return show(runCtx, c, failed)
+}
 
+func listenPage(address string) (net.Listener, error) {
+	host, _, err := net.SplitHostPort(address)
+	if err != nil {
+		return nil, err
+	}
+	if !loopback(host) {
+		slog.Warn("demo page is reachable from other machines", "listen", address)
+	}
+	page, err := net.Listen("tcp", address)
+	if err != nil {
+		return nil, fmt.Errorf("open the demo page (choose another address with --listen): %w", err)
+	}
+	return page, nil
+}
+
+func serve(ctx context.Context, c *cluster, page net.Listener, failed <-chan error) error {
+	site := &http.Server{Handler: c.handler(), ReadHeaderTimeout: 5 * time.Second}
+	defer site.Close()
+	stopped := make(chan error, 1)
+	go func() { stopped <- site.Serve(page) }()
 	if _, err := fmt.Fprintf(os.Stdout, "Open http://%s and start killing workers. Press Ctrl+C to stop.\n", displayAddress(page.Addr())); err != nil {
 		return err
 	}
@@ -138,6 +175,8 @@ func Run(ctx context.Context, listen string, verbose bool) (retErr error) {
 		case <-ctx.Done():
 			return nil
 		case err := <-failed:
+			return err
+		case err := <-stopped:
 			return err
 		case <-ticker.C:
 			if err := c.advance(); err != nil {
@@ -219,6 +258,9 @@ func (c *cluster) start(id string) error {
 		p.stopped = time.Now()
 		slog.Debug("worker exited", "id", id, "error", err)
 		close(p.done)
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		c.count(p) // Someone may have killed it from another terminal.
 	}()
 	c.workers[id] = p
 	return nil
@@ -235,10 +277,16 @@ func (c *cluster) kill(id string) error {
 	if err := stop(p); err != nil {
 		return err
 	}
-	if c.run.status == core.Running {
+	c.count(p)
+	return nil
+}
+
+// count records a worker's death once. The caller holds c.mu.
+func (c *cluster) count(p *process) {
+	if !p.counted && !c.closed && c.run.status == core.Running {
 		c.run.kills++
 	}
-	return nil
+	p.counted = true
 }
 
 func stop(p *process) error {

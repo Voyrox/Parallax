@@ -291,8 +291,10 @@ func coordinator(ctx context.Context, args []string) error {
 
 func runDemo(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("demo", flag.ContinueOnError)
-	listen := fs.String("listen", "127.0.0.1:8088", "address of the demo page")
-	verbose := fs.Bool("verbose", false, "show worker logs")
+	var options demo.Options
+	fs.BoolVar(&options.Web, "web", false, "show the demo on a local page instead of in the terminal")
+	fs.StringVar(&options.Listen, "listen", "127.0.0.1:8088", "address of the page")
+	fs.BoolVar(&options.Verbose, "verbose", false, "show worker logs (with --web)")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return nil
@@ -300,9 +302,9 @@ func runDemo(ctx context.Context, args []string) error {
 		return err
 	}
 	if fs.NArg() != 0 {
-		return errors.New("usage: parallax demo [--listen ADDRESS] [--verbose]")
+		return errors.New("usage: parallax demo [--web] [--listen ADDRESS] [--verbose]")
 	}
-	return demo.Run(ctx, *listen, *verbose)
+	return demo.Run(ctx, options)
 }
 
 func runWorker(ctx context.Context, args []string) error {

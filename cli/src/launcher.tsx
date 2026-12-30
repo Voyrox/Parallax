@@ -24,7 +24,7 @@ export const commandSections = [
         ['whoami', 'Show the connected identity'],
         ['logout', 'Remove saved credentials'],
         ['version', 'Show the installed runtime version'],
-        ['demo', 'Kill workers mid-job in your browser'],
+        ['demo', 'Kill workers mid-job and watch it survive'],
         ['coordinator [flags]', 'Start the coordinator'],
         ['worker [flags]', 'Start a worker'],
         ['token [flags]', 'Issue a token on the coordinator host'],

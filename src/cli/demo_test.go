@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -26,6 +27,7 @@ func TestMain(m *testing.M) {
 type demoState struct {
 	Workers []struct {
 		ID    string `json:"id"`
+		PID   int    `json:"pid"`
 		Alive bool   `json:"alive"`
 	} `json:"workers"`
 	Status     string   `json:"status"`
@@ -55,7 +57,7 @@ func TestDemoSurvivesKilledWorkers(t *testing.T) {
 	demoCtx, stop := context.WithCancel(ctx)
 	defer stop()
 	done := make(chan error, 1)
-	go func() { done <- Execute(demoCtx, []string{"demo", "--listen", address}) }()
+	go func() { done <- Execute(demoCtx, []string{"demo", "--web", "--listen", address}) }()
 
 	post := func(path string) int {
 		t.Helper()
@@ -125,14 +127,21 @@ func TestDemoSurvivesKilledWorkers(t *testing.T) {
 		}
 	}
 	last := wait("progress on the last worker", func(s demoState) bool { return len(s.Rows) >= 240 })
-	post("/workers/" + last.Owner + "/kill")
+	for _, w := range last.Workers {
+		// Kill the last one from outside, as a viewer with a second terminal would.
+		if w.Alive {
+			if err := syscall.Kill(w.PID, syscall.SIGKILL); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
 	down := wait("every worker to stop", func(s demoState) bool {
 		for _, w := range s.Workers {
 			if w.Alive {
 				return false
 			}
 		}
-		return true
+		return s.Kills == 3
 	})
 	if down.Status != "running" || down.Kills != 3 {
 		t.Fatalf("unexpected state with no workers: %+v", down)
@@ -159,7 +168,7 @@ func TestDemoSurvivesKilledWorkers(t *testing.T) {
 }
 
 func TestDemoRejectsArguments(t *testing.T) {
-	for _, args := range [][]string{{"demo", "extra"}, {"demo", "--listen", "nope"}} {
+	for _, args := range [][]string{{"demo", "extra"}, {"demo", "--verbose"}, {"demo", "--web", "--listen", "nope"}} {
 		if err := Execute(t.Context(), args); err == nil {
 			t.Errorf("accepted %v", args)
 		}

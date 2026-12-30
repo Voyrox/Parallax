@@ -20,6 +20,7 @@ var font []byte
 
 type workerView struct {
 	ID      string `json:"id"`
+	PID     int    `json:"pid"`
 	Alive   bool   `json:"alive"`
 	Rows    int    `json:"rows"`
 	Waiting int64  `json:"waiting_ms"`
@@ -58,7 +59,9 @@ func (c *cluster) view() view {
 				w.Rows++
 			}
 		}
-		if p := c.workers[id]; p != nil && !w.Alive {
+		if p := c.workers[id]; w.Alive {
+			w.PID = p.cmd.Process.Pid
+		} else if p != nil {
 			w.Waiting = max(0, (lease - time.Since(p.stopped)).Milliseconds())
 		}
 		out.Workers = append(out.Workers, w)
