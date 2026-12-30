@@ -1,0 +1,45 @@
+name: Publish Python SDK
+on: workflow_dispatch
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Test and build
+        working-directory: sdk/python
+        run: |
+          python -m unittest discover -s tests
+          python -m pip install build==1.3.0 twine==6.2.0
+          python -m build
+          twine check --strict dist/*
+      - uses: actions/upload-artifact@v4
+        with:
+          name: python-sdk
+          path: sdk/python/dist/
+          if-no-files-found: error
+          retention-days: 1
+
+  pypi:
+    needs: build
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: pypi
+    # Only this job can request the short-lived PyPI credential.
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: python-sdk
+          path: dist
+      - uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          # Attestations would record this private repository in a public log.
+          attestations: false

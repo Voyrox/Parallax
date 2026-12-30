@@ -24,9 +24,9 @@
     "node": ">=24"
   },
   "scripts": {
-    "build": "node ./node_modules/typescript/bin/tsc -p tsconfig.json && node -e \"require('node:fs').copyFileSync('../../LICENSE', 'dist/LICENSE')\"",
+    "build": "node ./scripts/build.mjs",
     "test": "node --test client.test.mjs",
-    "prepack": "npm run build"
+    "prepack": "node ./scripts/build.mjs"
   },
   "publishConfig": {
     "access": "public",

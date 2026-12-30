@@ -82,7 +82,7 @@ umask 077
 parallax-runtime token --data data --role worker --subject node-a --ttl 168h --access-ttl 15m > node-a.session.json
 ```
 
-The command returns `token`, `expires_at` (Unix seconds) and `refresh_token`. Put only the refresh secret in a private file and set `PARALLAX_REFRESH_TOKEN_FILE` on the worker, or use `PARALLAX_REFRESH_TOKEN`. The Ink CLI supports masked `parallax login https://runtime.example.com --refresh`. The Go SDK accepts `parallax.WithRefreshToken(secret)`; the TypeScript SDK accepts `{refreshToken: secret}` as its fourth constructor argument (pass `undefined` for the default transport and `''` for the static token).
+The command returns `token`, `expires_at` (Unix seconds) and `refresh_token`. Put only the refresh secret in a private file and set `PARALLAX_REFRESH_TOKEN_FILE` on the worker, or use `PARALLAX_REFRESH_TOKEN`. The Ink CLI supports masked `parallax login https://runtime.example.com --refresh`. The Go SDK accepts `parallax.WithRefreshToken(secret)`; the TypeScript SDK accepts `{refreshToken: secret}` as its fourth constructor argument (pass `undefined` for the default transport and `''` for the static token); the Python SDK accepts `refresh_token=secret`.
 
 Clients exchange the secret via `POST /v1/auth/renew` and renew the access JWT before expiry. The coordinator stores a hash of the secret; it cannot reissue it. A renewal retains the same credential ID, role, and subject, and cannot extend the session's absolute expiry. Revoke that ID with `token revoke --id` to invalidate both the refresh secret and all access JWTs for the session. Treat the refresh secret as a long-lived bearer credential.
 
@@ -91,7 +91,7 @@ Run `parallax-runtime token rotate --data data --overlap 168h` to switch signing
 ## Rotate the managed CA
 
 1. Run `parallax-runtime cert stage-ca --data data`. It writes both roots to `data/managed-tls/ca.crt` while the coordinator continues to serve the existing leaf.
-2. Securely distribute the bundle and verify that all clients trust both roots. For running workers and Go SDK clients, set `PARALLAX_CA_FILE` or use `parallax.WithCAFile`, respectively, and atomically replace that file on each host. Other clients must reload their trust configuration before the next step.
+2. Securely distribute the bundle and verify that all clients trust both roots. For running workers and Go SDK clients, set `PARALLAX_CA_FILE` or use `parallax.WithCAFile`, respectively, and atomically replace that file on each host. Python SDK clients created with `ca_file` reload it the same way. Other clients must reload their trust configuration before the next step.
 3. Run `parallax-runtime cert activate-ca --data data`. Verify that new TLS connections succeed from every worker with the new leaf and the staged trust bundle. Activation keeps the existing hostnames.
 4. Run `parallax-runtime cert retire-ca --data data` once the rollout is verified. Redistribute the pruned bundle so clients cease to trust the old root.
 

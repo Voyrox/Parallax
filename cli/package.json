@@ -5,7 +5,7 @@
   "scripts": {
     "build": "tsc",
     "start": "node dist/main.js",
-    "test": "npm run build && node --test test/*.test.mjs"
+    "test": "tsc && node --test test/*.test.mjs"
   },
   "type": "module",
   "dependencies": {

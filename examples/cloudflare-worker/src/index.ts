@@ -1,4 +1,4 @@
-import { APIError, Parallax, decodeResult, type Job } from '../../../sdk/typescript/client.ts';
+import { APIError, Parallax, type Job } from '../../../sdk/typescript/client.ts';
 
 type Env = {
     PARALLAX_URL: string;
@@ -65,7 +65,7 @@ function view(job: Job) {
         owner: job.owner,
         generation: job.generation,
         sequence: job.sequence,
-        ...(job.status === 'completed' ? {result: decodeResult(job)} : {}),
+        ...(job.status === 'completed' ? {result: job.result()} : {}),
         ...(job.status === 'failed' ? {error: 'Workload failed'} : {}),
     };
 }
@@ -75,17 +75,21 @@ export default {
         if (!await authorized(request, env.GATEWAY_TOKEN)) return json({error: 'Unauthorized'}, 401);
         try {
             if (!/^[a-f0-9]{64}$/.test(env.PARALLAX_MODULE)) return json({error: "Parallax module digest not configured"}, 503);
-            const client = new Parallax(env.PARALLAX_URL, env.PARALLAX_TOKEN);
+            const client = await Parallax.connect({
+                origin: env.PARALLAX_URL,
+                token: env.PARALLAX_TOKEN,
+            });
             const path = new URL(request.url).pathname;
             if (request.method === 'POST' && path === '/jobs') {
                 let body;
                 try { body = await input(request); }
                 catch { return json({error: 'Invalid input'}, 400); }
-                return json(view(await client.submit(env.PARALLAX_MODULE, body)), 202);
+                const job = await client.run(env.PARALLAX_MODULE, body);
+                return json(view(job), 202);
             }
             const match = /^\/jobs\/([a-zA-Z0-9_-]{1,128})$/.exec(path);
             if (request.method === 'GET' && match) {
-                const job = await client.job(match[1]);
+                const job = await client.jobs.get(match[1]);
                 if (job.module !== env.PARALLAX_MODULE) return json({error: "Not found"}, 404);
                 return json(view(job));
             }

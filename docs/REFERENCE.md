@@ -40,7 +40,7 @@ Parallax makes workload state portable and transfers execution at a checkpoint w
 | Coordinator | Job placement, persistent checkpoints, generation fencing and ownership |
 | Worker | Execute steps in a compatible guest runtime and submit progress |
 | CLI | Authenticate, deploy, submit, inspect, migrate and recover |
-| Go and TypeScript SDKs | Integrate the runtime into an existing service or edge function |
+| Go, TypeScript and Python SDKs | Integrate the runtime into an existing service or edge function |
 
 ## Quick start
 
@@ -55,7 +55,7 @@ make install
 export PATH="$HOME/.local/bin:$PATH"
 ~~~
 
-Run `make help` for build, test, and benchmark commands. On Windows, run the Make targets in WSL with Linux versions of Go, Node.js, and npm.
+Run `make help` for build, test, and benchmark commands. Use `JS=bun` with Make targets to install and run JavaScript tooling with Bun instead of npm. On Windows, run the Make targets in WSL with Linux versions of Go, Node.js, and npm or Bun.
 
 ### Start a coordinator
 
@@ -201,9 +201,8 @@ func main() {
     ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
     defer cancel()
 
-    client, err := parallax.Connect(
-        "http://127.0.0.1:8080",
-        os.Getenv("PARALLAX_TOKEN"),
+    client, err := parallax.Connect(ctx, "http://127.0.0.1:8080",
+        parallax.WithToken(os.Getenv("PARALLAX_TOKEN")),
     )
     if err != nil {
         log.Fatal(err)
@@ -213,21 +212,21 @@ func main() {
         log.Fatal(err)
     }
 
-    job, err := client.SubmitJSON(ctx, "batch", map[string]int{"limit": 10000}, "node-a")
+    job, err := client.Run(ctx, "batch", map[string]int{"limit": 10000}, parallax.Target("node-a"))
     if err != nil {
         log.Fatal(err)
     }
 
-    if _, err := client.Migrate(ctx, job.ID, "node-b"); err != nil {
+    if _, err := job.Migrate(ctx, "node-b"); err != nil {
         log.Fatal(err)
     }
 
-    job, err = client.Wait(ctx, job.ID, 250*time.Millisecond)
+    completed, err := job.Wait(ctx, parallax.WithInterval(250*time.Millisecond))
     if err != nil {
         log.Fatal(err)
     }
 
-    fmt.Printf("owner=%s generation=%d result=%s\n", job.Owner, job.Generation, job.Result)
+    fmt.Printf("owner=%s generation=%d result=%s\n", completed.Owner, completed.Generation, completed.Result)
 }
 ~~~
 
@@ -318,8 +317,11 @@ import { Parallax } from './sdk/typescript/client.ts';
 
 export default {
     async fetch(request, env) {
-        const client = new Parallax(env.PARALLAX_URL, env.PARALLAX_TOKEN);
-        const job = await client.submit("batch", { limit: 10000 });
+        const client = await Parallax.connect({
+            origin: env.PARALLAX_URL,
+            token: env.PARALLAX_TOKEN,
+        });
+        const job = await client.run("batch", { limit: 10000 });
         return Response.json({ id: job.id, status: job.status }, { status: 202 });
     },
 };
@@ -333,7 +335,7 @@ The coordinator must have a publicly reachable HTTPS endpoint with a certificate
 
 ~~~mermaid
 flowchart LR
-    Client["CLI / Go SDK / HTTP"] --> Coordinator["Coordinator"]
+    Client["CLI / SDKs / HTTP"] --> Coordinator["Coordinator"]
     Coordinator <--> Store[("Checkpoint store")]
     Coordinator <-->|"Assign / commit"| A["Worker A"]
     Coordinator <-->|"Restore / commit"| B["Worker B"]
@@ -748,7 +750,9 @@ go test -race ./...
 go vet ./...
 npm ci --prefix cli
 npm test --prefix cli
+# or: bun install --cwd cli --frozen-lockfile && bun run --cwd cli test
 node --test sdk/typescript/client.test.mjs examples/cloudflare-worker/src/index.test.mjs
+(cd sdk/python && python3 -m unittest discover -s tests)
 go test ./integration -bench=. -run='^$'
 ~~~
 
@@ -757,6 +761,7 @@ go test ./integration -bench=. -run='^$'
 | src/ | Coordinator API, storage, worker, authentication and guest runtimes |
 | sdk/go/ | Go client |
 | sdk/typescript/ | Fetch-based TypeScript client for edge runtimes |
+| sdk/python/ | Dependency-free Python client |
 | deploy/ | Docker and Kubernetes bootstrap configuration and smoke tests |
 | cli/ | TypeScript terminal interface |
 | examples/ | Runnable guest workloads |

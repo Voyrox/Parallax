@@ -1,7 +1,7 @@
 .DEFAULT_GOAL := help
 
 GO ?= go
-NPM ?= npm
+JS ?= npm
 NODEJS ?= node
 PYTHON ?= python3
 PREFIX ?= $(HOME)/.local
@@ -16,11 +16,23 @@ ifneq ($(shell $(GO) env GOTOOLCHAIN 2>/dev/null),local)
 override export GOTOOLCHAIN := go$(GO_VERSION)
 endif
 
+ifeq ($(JS),bun)
+JS_INSTALL = bun install --cwd $(1) --frozen-lockfile
+JS_RUN = bun run --cwd $(1) $(2)
+JS_PACK = basename "$$(bun pm pack --cwd $(1) --quiet --destination "$(2)")"
+else ifeq ($(JS),npm)
+JS_INSTALL = npm ci --prefix $(1)
+JS_RUN = npm run $(2) --prefix $(1)
+JS_PACK = (cd $(1) && npm pack --silent --pack-destination "$(2)")
+else
+$(error JS must be npm or bun)
+endif
+
 .PHONY: help deps go-deps cli-deps build runtime cli install run coordinator worker token test lint fmt bench benchmark clean
 
 help:
 	@printf '%s\n' 'Parallax Make targets' \
-	  '  make deps        Download Go and CLI dependencies' \
+	  '  make deps        Download Go and CLI dependencies (JS=npm|bun)' \
 	  '  make build       Build the Go runtime and interactive CLI' \
 	  '  make install     Install both to $$HOME/.local (override PREFIX)' \
 	  '  make run         Start a local coordinator (override DATA_DIR)' \
@@ -37,10 +49,10 @@ deps: go-deps cli-deps
 go-deps:
 	@$(GO) mod download
 
-cli-deps: cli/node_modules/.parallax-installed
+cli-deps: cli/node_modules/.parallax-installed-$(JS)
 
-cli/node_modules/.parallax-installed: cli/package.json cli/package-lock.json
-	$(NPM) ci --prefix cli
+cli/node_modules/.parallax-installed-%: cli/package.json cli/package-lock.json cli/bun.lock
+	$(call JS_INSTALL,cli)
 	@touch "$@"
 
 build: runtime cli
@@ -49,14 +61,14 @@ runtime: go-deps
 	@$(GO) build -mod=readonly -trimpath -o parallax-runtime .
 
 cli: cli-deps
-	$(NPM) run build --prefix cli
+	$(call JS_RUN,cli,build)
 
 install: build
 	@set -eu; \
 	  stage=$$(mktemp -d); \
 	  trap 'rm -rf "$$stage"' EXIT; \
-	  archive=$$(cd cli && $(NPM) pack --silent --pack-destination "$$stage"); \
-	  $(NPM) install --global --prefix "$(PREFIX)" "$$stage/$$archive"; \
+	  archive=$$($(call JS_PACK,cli,$$stage)); \
+	  npm install --global --prefix "$(PREFIX)" "$$stage/$$archive"; \
 	  install -Dm755 parallax-runtime "$(PREFIX)/bin/parallax-runtime"
 
 run: coordinator
@@ -72,9 +84,10 @@ token: runtime
 
 test: deps
 	$(GO) test -mod=readonly -race ./...
-	$(NPM) test --prefix cli
+	$(call JS_RUN,cli,test)
 	$(NODEJS) --test sdk/typescript/client.test.mjs examples/cloudflare-worker/src/index.test.mjs
 	$(PYTHON) -m unittest discover -s deploy -p 'test_partition_proxy.py'
+	cd sdk/python && $(PYTHON) -m unittest discover -s tests
 
 fmt:
 	@"$$($(GO) env GOROOT)/bin/gofmt" -w main.go src sdk/go integration
@@ -98,5 +111,5 @@ benchmark: runtime
 	$(PYTHON) benchmarks/run.py --runtime ./parallax-runtime --out "$(BENCH_OUT)" $(BENCH_ARGS)
 
 clean:
-	rm -f parallax-runtime
+	rm -f parallax-runtime cli/node_modules/.parallax-installed*
 	rm -rf cli/dist

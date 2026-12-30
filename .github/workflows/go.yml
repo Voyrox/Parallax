@@ -58,6 +58,11 @@ jobs:
           npm pack --dry-run
       - run: python3 -m py_compile deploy/cross_host.py deploy/smoke.py deploy/scheduler_smoke.py benchmarks/run.py
       - run: python3 -m unittest discover -s deploy -p 'test_partition_proxy.py'
+      - name: Test and package the Python SDK
+        working-directory: sdk/python
+        run: |
+          python3 -m unittest discover -s tests
+          python3 -m pip wheel . --no-deps -w "$RUNNER_TEMP/python-sdk"
       - name: Build and verify Linux release archives
         run: |
           version=${GITHUB_SHA}
@@ -77,3 +82,26 @@ jobs:
           name: parallax-release
           path: ${{ runner.temp }}/parallax-release/
           if-no-files-found: error
+  js-bun:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+      - uses: actions/cache@v4
+        with:
+          path: ~/.bun/install/cache
+          key: ${{ runner.os }}-bun-${{ hashFiles('cli/bun.lock', 'sdk/typescript/bun.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-bun-
+      - run: bun install --cwd cli --frozen-lockfile
+      - run: bun run --cwd cli test
+      - run: bun install --cwd sdk/typescript --frozen-lockfile
+      - run: bun run --cwd sdk/typescript build
+      - run: bun run --cwd sdk/typescript test
+      - run: bun pm pack --cwd sdk/typescript --dry-run
+      - run: node --test sdk/typescript/client.test.mjs examples/cloudflare-worker/src/index.test.mjs

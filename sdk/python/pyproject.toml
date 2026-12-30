@@ -1,0 +1,25 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "parallax-runtime"
+version = "1.0.0"
+description = "Python client for the Parallax coordinator"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.10"
+dependencies = []
+keywords = ["parallax", "wasm", "webassembly", "checkpoint", "migration", "distributed", "runtime", "sdk"]
+classifiers = ["Programming Language :: Python :: 3", "Typing :: Typed"]
+
+[project.urls]
+Homepage = "https://github.com/Voyrox/Parallax#readme"
+Issues = "https://github.com/Voyrox/Parallax/issues"
+
+[tool.setuptools]
+packages = ["parallax_runtime"]
+
+[tool.setuptools.package-data]
+parallax_runtime = ["py.typed"]

@@ -44,7 +44,9 @@ go vet -mod=readonly ./...
 go build -mod=readonly ./...
 npm ci --prefix cli
 npm test --prefix cli
+# or: bun install --cwd cli --frozen-lockfile && bun run --cwd cli test
 node --test sdk/typescript/client.test.mjs examples/cloudflare-worker/src/index.test.mjs
+(cd sdk/python && python3 -m unittest discover -s tests)
 go build -mod=readonly -o ./parallax-runtime .
 python3 deploy/scheduler_smoke.py --runtime ./parallax-runtime
 python3 benchmarks/run.py --runtime ./parallax-runtime --scenario drain --scenario recovery --repetitions 1

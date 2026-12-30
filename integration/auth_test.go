@@ -36,7 +36,7 @@ func TestAuth(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		c, err := parallax.Connect(server.URL, token)
+		c, err := parallax.Connect(ctx, server.URL, parallax.WithToken(token))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -155,7 +155,7 @@ func TestAuth(t *testing.T) {
 }
 
 func TestTLS(t *testing.T) {
-	if _, err := parallax.Connect("http://example.com:8080", "token"); err == nil {
+	if _, err := parallax.Connect(context.Background(), "http://example.com:8080", parallax.WithToken("token")); err == nil {
 		t.Fatal("accepted cleartext remote coordinator")
 	}
 }

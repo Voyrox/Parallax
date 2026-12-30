@@ -37,6 +37,12 @@ export PATH="$HOME/.local/bin:$PATH"
 make run
 ```
 
+Bun 1.5+ works as an alternative to npm for all JavaScript targets:
+
+```sh
+make install JS=bun
+```
+
 <details>
 <summary><strong>Connect two workers and migrate your first job</strong></summary>
 
@@ -69,7 +75,7 @@ Run `parallax` to search commands in the terminal dashboard, or `parallax --help
 
 ## SDKs
 
-Expand an example below. The Go, TypeScript, and HTTP examples assume `batch-ts` has been deployed from `examples/typescript/batch.ts` and a trusted native worker is available.
+Expand an example below. The Go, TypeScript, Python, and HTTP examples assume `batch-ts` has been deployed from `examples/typescript/batch.ts` and a trusted native worker is available.
 
 <details>
 <summary><strong>Go SDK</strong> -submit, migrate, and wait from a Go service</summary>
@@ -89,20 +95,33 @@ import (
     "context"
     "log"
     "os"
+    "time"
 
     parallax "github.com/Voyrox/Parallax/sdk/go"
 )
 
 func main() {
-    client, err := parallax.Connect("http://127.0.0.1:8080", os.Getenv("PARALLAX_TOKEN"))
+    ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+    defer cancel()
+
+    client, err := parallax.Connect(ctx, "https://parallax.example.com",
+        parallax.WithToken(os.Getenv("PARALLAX_TOKEN")),
+    )
     if err != nil {
         log.Fatal(err)
     }
-    job, err := client.SubmitJSON(context.Background(), "batch-ts", map[string]int{"limit": 20000}, "")
+
+    job, err := client.Run(ctx, "batch-ts", map[string]any{"limit": 20000})
     if err != nil {
         log.Fatal(err)
     }
-    log.Printf("submitted job %s", job.ID)
+
+    completed, err := job.Wait(ctx)
+    if err != nil {
+        log.Fatal(err)
+    }
+
+    log.Printf("job=%s status=%s owner=%s", completed.ID, completed.Status, completed.Owner)
 }
 ```
 
@@ -111,21 +130,50 @@ func main() {
 </details>
 
 <details>
-<summary><strong>TypeScript SDK</strong> -use a Fetch-compatible server or edge runtime</summary>
+<summary><strong>TypeScript/JavaScript SDK</strong> -use a Fetch-compatible server or edge runtime</summary>
 
-The SDK is packaged as `@voyrox/parallax-sdk`. Install it with `npm install @voyrox/parallax-sdk` once published, or use the [local tarball or source instructions](sdk/typescript/README.md).
-
-```ts
-import { Parallax, decodeResult } from "@voyrox/parallax-sdk";
-
-const client = new Parallax("https://parallax.example.com", token);
-const submitted = await client.submit("batch-ts", { limit: 20_000 });
-const job = await client.job(submitted.id);
-
-console.log(job.status, decodeResult(job));
+```sh
+npm i @voyrox/parallax-sdk
+# or
+bun i @voyrox/parallax-sdk
 ```
 
-Pass a server-side operator token and an HTTPS coordinator origin. [SDK source](sdk/typescript/client.ts) · [npm publishing instructions](sdk/typescript/README.md#publish-to-npm)
+Or use the [local tarball or source instructions](sdk/typescript/README.md).
+
+```ts
+import { Parallax } from "@voyrox/parallax-sdk";
+
+const parallax = await Parallax.connect({
+  origin: "https://parallax.example.com",
+  token: process.env.PARALLAX_TOKEN!,
+});
+
+const job = await parallax.run("batch-ts", { limit: 20_000 });
+const completed = await job.wait();
+
+console.log(completed.status);           // "completed"
+console.log(completed.result<number>()); // 200010000
+```
+
+Pass a server-side operator token and an HTTPS coordinator origin. [SDK source](sdk/typescript/client.ts) · [SDK reference](sdk/typescript/README.md)
+
+</details>
+
+<details>
+<summary><strong>Python SDK</strong> -submit, migrate, and wait from Python 3.10+</summary>
+
+Install from a checkout with `pip install ./sdk/python`. The client has no dependencies.
+
+```python
+import os
+from parallax_runtime import Parallax
+
+client = Parallax("http://127.0.0.1:8080", os.environ["PARALLAX_TOKEN"])
+job = client.submit("batch-ts", {"limit": 20_000})
+print(client.wait(job.id, timeout=120).json())
+```
+
+[SDK source](sdk/python/parallax_runtime/) · [Options, errors, and migration example](sdk/python/README.md)
 
 </details>
 

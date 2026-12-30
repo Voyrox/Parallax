@@ -52,6 +52,14 @@ func WithRefreshToken(secret string) Option {
 	}
 }
 
+func WithHTTPClient(client *http.Client) Option {
+	return func(c *Client) {
+		if client != nil {
+			c.http = client
+		}
+	}
+}
+
 func NewClient(base string, opts ...Option) *Client {
 	c := &Client{base: strings.TrimRight(base, "/"), http: &http.Client{Timeout: 15 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
 	for _, opt := range opts {
@@ -60,17 +68,23 @@ func NewClient(base string, opts ...Option) *Client {
 	return c
 }
 
-// Connect validates the coordinator origin and uses a static access token.
-func Connect(base, token string) (*Client, error) {
-	return ConnectWithOptions(base, WithToken(token))
-}
-
-// ConnectWithOptions validates the coordinator origin before applying client options.
-func ConnectWithOptions(base string, opts ...Option) (*Client, error) {
+// Connect validates the coordinator origin and configures the client.
+func Connect(ctx context.Context, base string, opts ...Option) (*Client, error) {
 	if err := validateOrigin(base); err != nil {
 		return nil, err
 	}
-	return NewClient(base, opts...), nil
+	client := NewClient(base, opts...)
+	if client.refresh != "" {
+		if _, err := client.accessToken(ctx); err != nil {
+			return nil, err
+		}
+	}
+	return client, nil
+}
+
+// ConnectWithOptions preserves the previous signature for compatibility.
+func ConnectWithOptions(base string, opts ...Option) (*Client, error) {
+	return Connect(context.Background(), base, opts...)
 }
 
 func validateOrigin(base string) error {
@@ -92,6 +106,103 @@ type Identity struct {
 	ExpiresAt int64  `json:"exp,omitempty"`
 }
 
+type RunOption func(*SubmitRequest)
+
+func Target(node string) RunOption {
+	return func(r *SubmitRequest) { r.Node = node }
+}
+
+type WaitOption func(*waitConfig)
+
+type waitConfig struct {
+	interval time.Duration
+}
+
+func WithInterval(interval time.Duration) WaitOption {
+	return func(c *waitConfig) { c.interval = interval }
+}
+
+type MigrationOption func(*core.MigrationRequest)
+
+func WithRequestID(requestID string) MigrationOption {
+	return func(r *core.MigrationRequest) { r.RequestID = requestID }
+}
+
+type JobHandle struct {
+	client *Client
+	job    Job
+}
+
+func (j *JobHandle) ID() string     { return j.job.ID }
+func (j *JobHandle) Job() Job       { return j.job }
+func (j *JobHandle) Status() string { return j.job.Status }
+func (j *JobHandle) Owner() string  { return j.job.Owner }
+
+func (j *JobHandle) Refresh(ctx context.Context) (Job, error) {
+	job, err := j.client.Job(ctx, j.job.ID)
+	if err == nil {
+		j.job = job
+	}
+	return j.job, err
+}
+
+func (j *JobHandle) Wait(ctx context.Context, opts ...WaitOption) (Job, error) {
+	cfg := waitConfig{interval: time.Second}
+	for _, opt := range opts {
+		opt(&cfg)
+	}
+	job, err := j.client.Wait(ctx, j.job.ID, cfg.interval)
+	if err == nil {
+		j.job = job
+	}
+	return j.job, err
+}
+
+func (j *JobHandle) Migrate(ctx context.Context, target string, opts ...MigrationOption) (Job, error) {
+	job, err := j.client.RequestMigration(ctx, j.job.ID, target, migrationOptions(opts).RequestID, false)
+	if err == nil {
+		j.job = job
+	}
+	return j.job, err
+}
+
+func (j *JobHandle) Recover(ctx context.Context, target string, opts ...MigrationOption) (Job, error) {
+	job, err := j.client.RequestMigration(ctx, j.job.ID, target, migrationOptions(opts).RequestID, true)
+	if err == nil {
+		j.job = job
+	}
+	return j.job, err
+}
+
+func (j *JobHandle) Migration(ctx context.Context) (core.Migration, error) {
+	return j.client.Migration(ctx, j.job.ID)
+}
+
+func (j *JobHandle) CancelMigration(ctx context.Context) (core.Migration, error) {
+	return j.client.CancelMigration(ctx, j.job.ID)
+}
+
+func migrationOptions(opts []MigrationOption) core.MigrationRequest {
+	req := core.MigrationRequest{}
+	for _, opt := range opts {
+		opt(&req)
+	}
+	return req
+}
+
+// DecodeResult decodes a JSON result into v. Use Job.Result for raw bytes.
+func DecodeResult(job Job, v any) error {
+	if len(job.Result) == 0 {
+		return fmt.Errorf("job has no result")
+	}
+	return json.Unmarshal(job.Result, v)
+}
+
+// DecodeResult decodes the current job's JSON result into v.
+func (j *JobHandle) DecodeResult(v any) error {
+	return DecodeResult(j.job, v)
+}
+
 func (c *Client) Whoami(ctx context.Context) (Identity, error) {
 	var out Identity
 	_, err := c.request(ctx, "GET", "/v1/auth/me", nil, &out)
@@ -104,6 +215,35 @@ func (c *Client) SubmitJSON(ctx context.Context, module string, input any, node 
 		return Job{}, err
 	}
 	return c.Submit(ctx, SubmitRequest{Module: module, Input: data, Node: node})
+}
+
+func (c *Client) Run(ctx context.Context, module string, input any, opts ...RunOption) (*JobHandle, error) {
+	req := SubmitRequest{Module: module}
+	for _, opt := range opts {
+		opt(&req)
+	}
+	data, err := json.Marshal(input)
+	if err != nil {
+		return nil, err
+	}
+	req.Input = data
+	job, err := c.Submit(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+	return &JobHandle{client: c, job: job}, nil
+}
+
+func (c *Client) RunBytes(ctx context.Context, module string, input []byte, opts ...RunOption) (*JobHandle, error) {
+	req := SubmitRequest{Module: module, Input: input}
+	for _, opt := range opts {
+		opt(&req)
+	}
+	job, err := c.Submit(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+	return &JobHandle{client: c, job: job}, nil
 }
 
 func (c *Client) request(ctx context.Context, method, path string, input, output any) (int, error) {
